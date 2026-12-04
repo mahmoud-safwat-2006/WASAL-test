@@ -1,129 +1,172 @@
-import { View, Text, Pressable } from "react-native";
-import { ArchiveBoxIcon } from "react-native-heroicons/solid";
+import { View, Text } from "react-native";
 import { useEffect, useState } from "react";
 import { db } from "../firebase";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import DishInfo from "./DishInfo";
 
-const Order = ({ orderId, status, timestamp, restaurantName, total }) => {
-  const [dishes, setDishes] = useState([]);
-  const [dishIds, setDishIds] = useState([]);
+const STATUS_MAP = {
+  PENDING: { text: "Order Pending ⏳", color: "text-amber-400" },
+  ACCEPTED: { text: "Order Confirmed 🎉", color: "text-orange-400" },
+  DECLINED: { text: "Order Declined ❌", color: "text-red-500" },
+  PREPARING: { text: "Preparing Food 🍲", color: "text-yellow-500" },
+  READY: { text: "Ready for Pickup 🛵", color: "text-green-500" },
+  DRIVERACCEPTED: {
+    text: "Delivery Partner Assigned 🚴🏻‍♀️",
+    color: "text-green-500",
+  },
+  DRIVERPICKEDUP: {
+    text: "Picked Up by Driver 🏍️",
+    color: "text-green-500",
+  },
+  COMPLETE: { text: "Delivered ✅", color: "text-green-500" },
+  CANCELLED: { text: "Order cancelled", color: "text-red-500" },
+};
 
-  let statusText, statusColor;
+const Order = ({
+  orderId,
+  status,
+  timestamp,
+  restaurantName,
+  total,
+  cancellationReason,
+}) => {
+  const [dishes, setDishes] = useState([]);
+  const [loadingDishes, setLoadingDishes] = useState(true);
+  const [dishesError, setDishesError] = useState("");
+
+  const statusConfig = STATUS_MAP[status] || {
+    text: "Status unavailable",
+    color: "text-gray-500",
+  };
+
   const orderTimeStamp =
     timestamp && typeof timestamp.toDate === "function"
       ? timestamp.toDate()
+      : timestamp instanceof Date
+      ? timestamp
       : null;
-  const options = {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  };
+
   const formattedDate = orderTimeStamp
-    ? orderTimeStamp.toLocaleString("en-US", options)
+    ? orderTimeStamp.toLocaleString("en-US", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      })
     : "Date unavailable";
 
-  if (status === "PENDING") {
-    statusText = "Order Pending ⏳";
-    statusColor = "text-amber-400";
-  } else if (status === "ACCEPTED") {
-    statusText = "Order Confirmed 🎉";
-    statusColor = "text-orange-400";
-  } else if (status === "DECLINED") {
-    statusText = "Order Declined ❌";
-    statusColor = "text-red-500";
-  } else if (status === "PREPARING") {
-    statusText = "Preparing Food 🍲";
-    statusColor = "text-yellow-500";
-  } else if (status === "READY") {
-    statusText = "Ready for Pickup 🛵";
-    statusColor = "text-green-500";
-  } else if (status === "DRIVERACCEPTED") {
-    statusText = "Delivery Partner Assigned 🚴🏻‍♀️";
-    statusColor = "text-green-500";
-  } else if (status === "DRIVERPICKEDUP") {
-    statusText = "Picked Up by Driver 🏍️";
-    statusColor = "text-green-500"; 
-  } else if (status === "COMPLETE") {
-    statusText = "Delivered ✅";
-    statusColor = "text-green-500"; 
-  } else if (status === "CANCELLED") {
-    statusText = "Order cancelled";
-    statusColor = "text-red-500";
-  } else {
-    statusText = "Status unavailable";
-    statusColor = "text-gray-500";
-  }
+  const parsedTotal = Number(total);
+  const formattedTotal = Number.isFinite(parsedTotal)
+    ? parsedTotal.toFixed(2)
+    : "0.00";
 
   useEffect(() => {
-    const getDishId = async () => {
-      const dishesRef = collection(db, "orderDishes");
-      const q = query(dishesRef, where("orderId", "==", orderId));
+    let isCancelled = false;
 
-      await getDocs(q).then((querySnapshot) => {
-        let dishIds = [];
-        let items = [];
-        // querySnapshot.forEach((doc) => {
-        //   dishIds.push(doc.data().dishId);
-        // });
-        querySnapshot.forEach((doc) => {
-          items.push({ ...doc.data() });
-        });
-        // setDishIds(dishIds);
+    if (!orderId) {
+      setDishes([]);
+      setLoadingDishes(false);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    const loadOrderDishes = async () => {
+      setLoadingDishes(true);
+      setDishesError("");
+      try {
+        const dishesRef = collection(db, "orderDishes");
+        const q = query(dishesRef, where("orderId", "==", orderId));
+        const querySnapshot = await getDocs(q);
+        if (isCancelled) return;
+
+        const items = querySnapshot.docs.map((docSnap) => ({
+          docId: docSnap.id,
+          ...docSnap.data(),
+        }));
         setDishes(items);
-      });
+      } catch (err) {
+        console.error("Failed to load order dishes:", err);
+        if (!isCancelled) {
+          setDishesError("Unable to load ordered items.");
+        }
+      } finally {
+        if (!isCancelled) {
+          setLoadingDishes(false);
+        }
+      }
     };
 
-    getDishId();
-  }, []);
+    loadOrderDishes();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [orderId]);
 
   return (
     <View className="flex items-center justify-center">
-      <Pressable className="px-6 py-6 mt-4 bg-white w-11/12 h-auto rounded-2xl flex-row justify-between items-center border border-gray-100 shadow shadow-gray-300 ">
-        <View className=" w-full">
-          <Text className={`font-bold text-2xl ${statusColor}`}>
-            {statusText}
+      <View className="px-6 py-6 mt-4 bg-white w-11/12 rounded-2xl border border-gray-100 shadow shadow-gray-300">
+        <View className="w-full">
+          <Text className={`font-bold text-2xl ${statusConfig.color}`}>
+            {statusConfig.text}
           </Text>
           <Text className="text-sm pt-1 text-gray-700">{formattedDate}</Text>
           <Text className="text-sm pt-1 text-gray-700">
-            Order ID #{orderId}
+            Order ID #{orderId || "N/A"}
           </Text>
+
+          {(status === "CANCELLED" || status === "DECLINED") &&
+          typeof cancellationReason === "string" &&
+          cancellationReason.trim().length > 0 ? (
+            <View className="mt-2 rounded-lg bg-red-50 px-3 py-2 border border-red-100">
+              <Text className="text-xs font-medium text-red-700">
+                Reason: {cancellationReason.trim()}
+              </Text>
+            </View>
+          ) : null}
+
           <View>
-            {dishes.map((dish) => {
-              return (
+            {loadingDishes ? (
+              <Text className="text-sm text-gray-400 mt-3">
+                Loading items...
+              </Text>
+            ) : dishesError ? (
+              <Text className="text-sm text-red-500 mt-3">{dishesError}</Text>
+            ) : (
+              dishes.map((dish, index) => (
                 <DishInfo
-                  key={dish.dishId}
+                  key={dish.docId || dish.dishId || `dish-${index}`}
                   id={dish.dishId}
                   quantity={dish.quantity}
                   name={dish.dishName}
                   image={dish.image}
                 />
-              );
-            })}
+              ))
+            )}
           </View>
 
-          <View className="flex-row justify-between mt-2">
+          <View className="flex-row justify-between items-center mt-2">
             <Text className="font-semibold text-lg pt-1 text-gray-700">
               Order Total:
             </Text>
             <Text className="font-semibold text-lg pt-1 text-gray-700">
-              Rs. {total}
+              Rs. {formattedTotal}
             </Text>
           </View>
 
-          <View className="flex-row justify-between">
+          <View className="flex-row justify-between items-start gap-2">
             <Text className="font-semibold text-lg pt-1 text-gray-700">
               From:
             </Text>
-            <Text className="font-semibold text-lg pt-1 text-gray-700">
-              {restaurantName}
+            <Text className="flex-1 text-right font-semibold text-lg pt-1 text-gray-700">
+              {restaurantName || "Unknown restaurant"}
             </Text>
           </View>
         </View>
-      </Pressable>
+      </View>
     </View>
   );
 };

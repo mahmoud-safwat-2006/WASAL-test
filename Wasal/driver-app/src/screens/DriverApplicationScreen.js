@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -22,42 +22,87 @@ const vehicleOptions = [
   { value: "other", label: "Other" },
 ];
 
+const isValidEmail = (email) =>
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email);
+
+const isValidPhone = (phone) => {
+  const digits = phone.replace(/\D/g, "");
+  return (
+    /^[+0-9][0-9\s()-]{7,23}$/.test(phone) &&
+    digits.length >= 10 &&
+    digits.length <= 15
+  );
+};
+
 const DriverApplicationScreen = ({
   user,
   application,
+  draft,
+  onDraftChange,
   onBackToSignIn,
   onSignOut,
 }) => {
   const [values, setValues] = useState({
-    fullName: "",
-    email: user?.email || "",
+    fullName: draft?.fullName || "",
+    email: user?.email || draft?.email || "",
     password: "",
-    phoneNumber: "",
-    serviceArea: "",
-    vehicleType: "motorcycle",
-    licensePlate: "",
+    phoneNumber: draft?.phoneNumber || "",
+    serviceArea: draft?.serviceArea || "",
+    vehicleType: draft?.vehicleType || "motorcycle",
+    licensePlate: draft?.licensePlate || "",
   });
-  const [error, setError] = useState("");
+  const [error, setError] = useState(draft?.submitError || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setValues((current) => ({
       ...current,
-      fullName: application?.fullName || current.fullName,
-      email: user?.email || application?.email || current.email,
-      phoneNumber: application?.phoneNumber || current.phoneNumber,
-      serviceArea: application?.serviceArea || current.serviceArea,
-      vehicleType: application?.vehicleType || current.vehicleType,
-      licensePlate: application?.licensePlate || current.licensePlate,
+      fullName: application?.fullName || draft?.fullName || current.fullName,
+      email: user?.email || application?.email || draft?.email || current.email,
+      phoneNumber:
+        application?.phoneNumber || draft?.phoneNumber || current.phoneNumber,
+      serviceArea:
+        application?.serviceArea || draft?.serviceArea || current.serviceArea,
+      vehicleType:
+        application?.vehicleType || draft?.vehicleType || current.vehicleType,
+      licensePlate:
+        application?.licensePlate || draft?.licensePlate || current.licensePlate,
     }));
-  }, [application, user]);
+    if (draft?.submitError) {
+      setError(draft.submitError);
+    }
+  }, [application, draft, user]);
 
   const updateValue = (name, value) => {
-    setValues((current) => ({ ...current, [name]: value }));
+    setValues((current) => {
+      const next = { ...current, [name]: value };
+      if (typeof onDraftChange === "function" && name !== "password") {
+        onDraftChange({
+          fullName: next.fullName,
+          email: next.email,
+          phoneNumber: next.phoneNumber,
+          serviceArea: next.serviceArea,
+          vehicleType: next.vehicleType,
+          licensePlate: next.licensePlate,
+          submitError: "",
+        });
+      }
+      return next;
+    });
     setError("");
   };
 
   const submitApplication = async () => {
+    if (isSubmitting) return;
+
     const fullName = values.fullName.trim();
     const email = values.email.trim();
     const phoneNumber = values.phoneNumber.trim();
@@ -74,9 +119,42 @@ const DriverApplicationScreen = ({
       setError("Complete all required fields before submitting.");
       return;
     }
+    if (!user && !isValidEmail(email)) {
+      setError("Enter a valid email address.");
+      return;
+    }
     if (!user && values.password.length < 6) {
       setError("Your password must be at least 6 characters.");
       return;
+    }
+    if (fullName.length > 100) {
+      setError("Full name must be at most 100 characters.");
+      return;
+    }
+    if (!isValidPhone(phoneNumber)) {
+      setError("Enter a valid phone number (10 to 15 digits).");
+      return;
+    }
+    if (serviceArea.length > 100) {
+      setError("Service area must be at most 100 characters.");
+      return;
+    }
+    if (licensePlate.length > 24) {
+      setError("Vehicle plate must be at most 24 characters.");
+      return;
+    }
+
+    const draftPayload = {
+      fullName,
+      email,
+      phoneNumber,
+      serviceArea,
+      vehicleType: values.vehicleType,
+      licensePlate,
+      submitError: "",
+    };
+    if (typeof onDraftChange === "function") {
+      onDraftChange(draftPayload);
     }
 
     setIsSubmitting(true);
@@ -94,26 +172,46 @@ const DriverApplicationScreen = ({
         vehicleType: values.vehicleType,
         licensePlate,
       });
+
+      if (typeof onDraftChange === "function") {
+        onDraftChange(null);
+      }
     } catch (submitError) {
       console.error("Driver application submission failed:", submitError);
+      let friendlyError = "Could not submit your application. Please try again.";
       if (submitError.code === "auth/email-already-in-use") {
-        setError("An account already uses this email. Sign in to continue.");
+        friendlyError = "An account already uses this email. Sign in to continue.";
       } else if (submitError.code === "auth/invalid-email") {
-        setError("Enter a valid email address.");
+        friendlyError = "Enter a valid email address.";
+      } else if (submitError.code === "auth/weak-password") {
+        friendlyError = "Your password must be at least 6 characters.";
+      } else if (submitError.code === "auth/too-many-requests") {
+        friendlyError = "Too many attempts. Please wait and try again.";
       } else if (submitError.code === "functions/unauthenticated") {
-        setError("Your session expired. Sign in and submit the application again.");
-      } else if (submitError.code === "functions/failed-precondition") {
-        setError(submitError.message);
+        friendlyError =
+          "Your session expired. Sign in and submit the application again.";
+      } else if (
+        submitError.code === "functions/failed-precondition" ||
+        submitError.code === "functions/invalid-argument"
+      ) {
+        friendlyError = submitError.message;
       } else if (
         submitError.code === "functions/unavailable" ||
         submitError.code === "auth/network-request-failed"
       ) {
-        setError("Could not reach Wasal. Check your internet and try again.");
-      } else {
-        setError("Could not submit your application. Please try again.");
+        friendlyError = "Could not reach Wasal. Check your internet and try again.";
+      }
+
+      if (typeof onDraftChange === "function") {
+        onDraftChange({ ...draftPayload, submitError: friendlyError });
+      }
+      if (isMountedRef.current) {
+        setError(friendlyError);
       }
     } finally {
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -151,6 +249,7 @@ const DriverApplicationScreen = ({
           <TextInput
             accessibilityLabel="Full name"
             autoCapitalize="words"
+            maxLength={100}
             onChangeText={(text) => updateValue("fullName", text)}
             placeholder="Full name"
             style={styles.input}
@@ -184,6 +283,7 @@ const DriverApplicationScreen = ({
           <TextInput
             accessibilityLabel="Phone number"
             keyboardType="phone-pad"
+            maxLength={24}
             onChangeText={(text) => updateValue("phoneNumber", text)}
             placeholder="Phone number"
             style={styles.input}
@@ -191,6 +291,7 @@ const DriverApplicationScreen = ({
           />
           <TextInput
             accessibilityLabel="Service area"
+            maxLength={100}
             onChangeText={(text) => updateValue("serviceArea", text)}
             placeholder="City or service area"
             style={styles.input}
@@ -227,6 +328,7 @@ const DriverApplicationScreen = ({
           <TextInput
             accessibilityLabel="Vehicle plate"
             autoCapitalize="characters"
+            maxLength={24}
             onChangeText={(text) => updateValue("licensePlate", text)}
             placeholder="Vehicle plate number"
             style={styles.input}

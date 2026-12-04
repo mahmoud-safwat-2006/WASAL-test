@@ -1,35 +1,60 @@
 import { db } from "../../firebase/firebase";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import AddDishModal from "./AddDishModal";
 import MenuItem from "./MenuItem";
 
 const Menu = ({ restaurantId }) => {
   const [isActive, setIsActive] = useState(false);
-  const [isRemoved, setIsRemoved] = useState(false);
   const [dishes, setDishes] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
   useEffect(() => {
-    const getDishes = async () => {
-      const dishesRef = collection(db, "dishes");
-      const q = query(dishesRef, where("restaurantId", "==", restaurantId));
+    if (typeof restaurantId !== "string" || !restaurantId.trim()) {
+      setDishes([]);
+      setError("Restaurant profile is missing.");
+      setLoading(false);
+      return undefined;
+    }
 
-      try {
-        const querySnapshot = await getDocs(q);
-        setDishes(querySnapshot.docs.map((dishDoc) => ({
-          ...dishDoc.data(),
-          id: dishDoc.id,
-        })));
+    let isMounted = true;
+    setLoading(true);
+    setError("");
+
+    const dishesRef = collection(db, "dishes");
+    const q = query(dishesRef, where("restaurantId", "==", restaurantId.trim()));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (querySnapshot) => {
+        if (!isMounted) return;
+        setDishes(
+          querySnapshot.docs.map((dishDoc) => ({
+            ...dishDoc.data(),
+            id: dishDoc.id,
+          }))
+        );
         setError("");
-      } catch (loadError) {
+        setLoading(false);
+      },
+      (loadError) => {
+        if (!isMounted) return;
         console.error("Failed to load dishes:", loadError);
-        setError("Could not load the menu. Check your connection and permissions.");
+        setError(
+          loadError.code === "permission-denied"
+            ? "Access denied. Confirm your restaurant staff role is active."
+            : "Could not load the menu. Check your connection and permissions."
+        );
+        setLoading(false);
       }
-    };
+    );
 
-    getDishes();
-    setIsRemoved(false);
-  }, [isActive, isRemoved, restaurantId]);
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
+  }, [restaurantId]);
 
   return (
     <div className="max-w-4xl pt-8 px-4 md:px-8">
@@ -44,7 +69,7 @@ const Menu = ({ restaurantId }) => {
       <MenuItem
         setIsActive={setIsActive}
         dishes={dishes}
-        setIsRemoved={setIsRemoved}
+        loading={loading}
       />
     </div>
   );

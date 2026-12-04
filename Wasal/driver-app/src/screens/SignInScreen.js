@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -13,27 +14,66 @@ import {
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../../firebase/firebase";
 
+const isValidEmail = (email) =>
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email);
+
 const SignInScreen = ({ message, onCreateAccount, onSignOut }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const isMountedRef = useRef(true);
+  const passwordInputRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const signIn = async () => {
-    if (!email.trim() || !password) {
-      setError("Enter your staff email and password.");
+    if (isSubmitting) return;
+
+    const trimmedEmail = email.trim();
+    if (!isValidEmail(trimmedEmail) || !password) {
+      setError(
+        !trimmedEmail
+          ? "Enter your staff email address."
+          : !isValidEmail(trimmedEmail)
+          ? "Enter a valid email address."
+          : "Enter your password."
+      );
       return;
     }
 
     setIsSubmitting(true);
     setError("");
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      await signInWithEmailAndPassword(auth, trimmedEmail, password);
     } catch (signInError) {
       console.error("Driver sign-in failed:", signInError);
-      setError("Could not sign in. Check your credentials and try again.");
+      if (!isMountedRef.current) return;
+
+      if (
+        signInError.code === "auth/invalid-credential" ||
+        signInError.code === "auth/user-not-found" ||
+        signInError.code === "auth/wrong-password"
+      ) {
+        setError("Email or password is incorrect.");
+      } else if (signInError.code === "auth/user-disabled") {
+        setError("This account has been disabled.");
+      } else if (signInError.code === "auth/network-request-failed") {
+        setError("Connection problem. Check your internet and try again.");
+      } else if (signInError.code === "auth/too-many-requests") {
+        setError("Too many attempts. Please wait and try again.");
+      } else {
+        setError("Could not sign in. Check your credentials and try again.");
+      }
     } finally {
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -42,64 +82,103 @@ const SignInScreen = ({ message, onCreateAccount, onSignOut }) => {
       style={styles.container}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <View style={styles.card}>
-        <Image source={require("../../assets/icon.png")} style={styles.logo} />
-        <Text style={styles.title}>Wasal Driver</Text>
-        <Text style={styles.subtitle}>Sign in with your assigned staff account</Text>
-        <TextInput
-          accessibilityLabel="Email"
-          autoCapitalize="none"
-          autoComplete="email"
-          keyboardType="email-address"
-          onChangeText={setEmail}
-          placeholder="Email"
-          style={styles.input}
-          value={email}
-        />
-        <TextInput
-          accessibilityLabel="Password"
-          autoCapitalize="none"
-          onChangeText={setPassword}
-          placeholder="Password"
-          secureTextEntry
-          style={styles.input}
-          value={password}
-        />
-        {message || error ? (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {error || message}
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.card}>
+          <Image
+            accessibilityLabel="Wasal Driver logo"
+            source={require("../../assets/icon.png")}
+            style={styles.logo}
+          />
+          <Text style={styles.title}>Wasal Driver</Text>
+          <Text style={styles.subtitle}>
+            Sign in with your assigned staff account
           </Text>
-        ) : null}
-        {message ? (
-          <Pressable onPress={onSignOut} style={styles.secondaryButton}>
-            <Text style={styles.secondaryButtonText}>Sign out</Text>
+
+          <TextInput
+            accessibilityLabel="Email"
+            autoCapitalize="none"
+            autoComplete="email"
+            blurOnSubmit={false}
+            editable={!isSubmitting}
+            keyboardType="email-address"
+            onChangeText={(text) => {
+              setEmail(text);
+              setError("");
+            }}
+            onSubmitEditing={() => passwordInputRef.current?.focus()}
+            placeholder="Email"
+            returnKeyType="next"
+            style={styles.input}
+            textContentType="emailAddress"
+            value={email}
+          />
+          <TextInput
+            ref={passwordInputRef}
+            accessibilityLabel="Password"
+            autoCapitalize="none"
+            autoComplete="password"
+            editable={!isSubmitting}
+            onChangeText={(text) => {
+              setPassword(text);
+              setError("");
+            }}
+            onSubmitEditing={signIn}
+            placeholder="Password"
+            returnKeyType="go"
+            secureTextEntry
+            style={styles.input}
+            textContentType="password"
+            value={password}
+          />
+
+          {error || message ? (
+            <Text accessibilityRole="alert" style={styles.error}>
+              {error || message}
+            </Text>
+          ) : null}
+
+          {message && onSignOut ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={isSubmitting}
+              onPress={onSignOut}
+              style={styles.secondaryButton}
+            >
+              <Text style={styles.secondaryButtonText}>Sign out</Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={isSubmitting}
+            onPress={signIn}
+            style={({ pressed }) => [
+              styles.button,
+              (pressed || isSubmitting) && styles.buttonDisabled,
+            ]}
+          >
+            {isSubmitting ? (
+              <ActivityIndicator color="white" />
+            ) : (
+              <Text style={styles.buttonText}>Sign in</Text>
+            )}
           </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          disabled={isSubmitting}
-          onPress={signIn}
-          style={({ pressed }) => [
-            styles.button,
-            (pressed || isSubmitting) && styles.buttonDisabled,
-          ]}
-        >
-          {isSubmitting ? (
-            <ActivityIndicator color="white" />
-          ) : (
-            <Text style={styles.buttonText}>Sign in</Text>
-          )}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={onCreateAccount}
-          style={styles.secondaryButton}
-        >
-          <Text style={styles.secondaryButtonText}>
-            Apply to become a Wasal driver
-          </Text>
-        </Pressable>
-      </View>
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={isSubmitting}
+            onPress={onCreateAccount}
+            style={styles.secondaryButton}
+          >
+            <Text style={styles.secondaryButtonText}>
+              Apply to become a Wasal driver
+            </Text>
+          </Pressable>
+        </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 };
@@ -107,11 +186,17 @@ const SignInScreen = ({ message, onCreateAccount, onSignOut }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    justifyContent: "center",
-    padding: 24,
     backgroundColor: "#f4f8f7",
   },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    padding: 24,
+  },
   card: {
+    width: "100%",
+    maxWidth: 480,
+    alignSelf: "center",
     padding: 24,
     borderRadius: 24,
     backgroundColor: "white",
@@ -148,6 +233,7 @@ const styles = StyleSheet.create({
   error: {
     marginBottom: 12,
     color: "#b91c1c",
+    lineHeight: 20,
   },
   button: {
     minHeight: 50,

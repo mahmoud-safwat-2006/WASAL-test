@@ -1,77 +1,96 @@
-import { StyleSheet, Text, View, Image, Pressable } from "react-native";
+import { Text, View, Image, Pressable } from "react-native";
 import { Entypo } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 
+const FALLBACK_ICON = require("../../../assets/icon.png");
+
+const STATUS_LABELS = {
+  READY: { text: "Ready for pickup", bg: "#3FC060" },
+  DRIVERACCEPTED: { text: "Accepted — Go to restaurant", bg: "#0d6882" },
+  DRIVERPICKEDUP: { text: "Picked up — Deliver to customer", bg: "#0b847c" },
+};
+
+function getSafeImageSource(rawUrl) {
+  if (typeof rawUrl === "string" && /^https?:\/\//i.test(rawUrl.trim())) {
+    return { uri: rawUrl.trim() };
+  }
+  return FALLBACK_ICON;
+}
+
 const OrderItem = ({ order }) => {
   const navigation = useNavigation();
+  if (!order?.id) return null;
+
+  const statusMeta = STATUS_LABELS[order.status] || {
+    text: order.status || "Order",
+    bg: "#3FC060",
+  };
+  const customerName =
+    [order.userFirstName, order.userLastName].filter(Boolean).join(" ").trim() ||
+    "Customer";
+
   return (
     <Pressable
+      accessibilityRole="button"
       style={{
         flexDirection: "row",
         margin: 10,
-        borderColor: "#3FC060",
+        borderColor: statusMeta.bg,
         borderWidth: 2,
         borderRadius: 12,
+        backgroundColor: "#fff",
+        overflow: "hidden",
       }}
-      onPress={() =>
-        navigation.navigate("OrdersDeliveryScreen", { order: order })
-      }
+      onPress={() => navigation.navigate("OrdersDeliveryScreen", { order })}
     >
       <Image
-        source={{ uri: order.restaurantImage }}
+        source={getSafeImageSource(order.restaurantImage)}
         style={{
-          width: "25%",
-          height: "100%",
-          borderBottomLeftRadius: 10,
-          borderTopLeftRadius: 10,
+          width: 90,
+          minHeight: 110,
+          backgroundColor: "#f1f5f9",
         }}
+        resizeMode="cover"
       />
-      <View style={{ flex: 1, marginLeft: 10, paddingVertical: 5 }}>
+      <View style={{ flex: 1, marginLeft: 10, paddingVertical: 8, paddingRight: 6 }}>
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: "700",
+            color: statusMeta.bg,
+            marginBottom: 4,
+          }}
+        >
+          {statusMeta.text}
+        </Text>
         <Text style={{ fontSize: 18, fontWeight: "700" }}>
-          {order.restaurantName}
+          {order.restaurantName || "Restaurant"}
         </Text>
         <Text style={{ color: "grey", fontWeight: "500" }}>
-          {order.restaurantAddress}
+          {order.restaurantAddress || "Address unavailable"}
         </Text>
 
-        <Text style={{ marginTop: 10, fontWeight: "600" }}>
+        <Text style={{ marginTop: 8, fontWeight: "600" }}>
           Delivery Details:
         </Text>
+        <Text style={{ color: "grey", fontWeight: "500" }}>{customerName}</Text>
         <Text style={{ color: "grey", fontWeight: "500" }}>
-          {order.userFirstName} {order.userLastName}
-        </Text>
-        <Text style={{ color: "grey", fontWeight: "500" }}>
-          {order.userAddress}
+          {order.userAddress || "Address unavailable"}
         </Text>
       </View>
 
       <View
         style={{
-          padding: 5,
-          backgroundColor: "#3FC060",
-          borderBottomRightRadius: 10,
-          borderTopRightRadius: 10,
+          padding: 8,
+          backgroundColor: statusMeta.bg,
           alignItems: "center",
           justifyContent: "center",
         }}
       >
-        <Entypo
-          name="check"
-          size={30}
-          color="white"
-          style={{ marginLeft: "auto" }}
-        />
+        <Entypo name="chevron-right" size={26} color="white" />
       </View>
     </Pressable>
   );
 };
 
 export default OrderItem;
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#fff",
-    justifyContent: "center",
-  },
-});

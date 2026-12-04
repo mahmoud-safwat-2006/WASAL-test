@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -24,18 +24,31 @@ const SignIn = () => {
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSendingReset, setIsSendingReset] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const passwordInputRef = useRef(null);
   const navigation = useNavigation();
   const { signInUser, sendPasswordReset } = UserAuth();
 
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const isBusy = isSubmitting || isSendingReset;
+
   const signIn = async () => {
+    if (isBusy) return;
+
     const trimmedEmail = email.trim();
     if (!isValidEmail(trimmedEmail) || !password) {
       setError(
         !trimmedEmail
           ? "Enter your email address."
           : !isValidEmail(trimmedEmail)
-            ? "Enter a valid email address."
-            : "Enter your password."
+          ? "Enter a valid email address."
+          : "Enter your password."
       );
       return;
     }
@@ -46,12 +59,18 @@ const SignIn = () => {
       await signInUser(trimmedEmail, password);
     } catch (signInError) {
       console.error("Customer sign-in failed:", signInError);
+      if (!isMountedRef.current) return;
+
       if (
         signInError.code === "auth/invalid-credential" ||
         signInError.code === "auth/user-not-found" ||
         signInError.code === "auth/wrong-password"
       ) {
         setError("Email or password is incorrect.");
+      } else if (signInError.code === "auth/invalid-email") {
+        setError("Enter a valid email address.");
+      } else if (signInError.code === "auth/user-disabled") {
+        setError("This account has been disabled. Contact support.");
       } else if (signInError.code === "auth/network-request-failed") {
         setError("Connection problem. Check your internet and try again.");
       } else if (signInError.code === "auth/too-many-requests") {
@@ -60,11 +79,15 @@ const SignIn = () => {
         setError("Could not sign in. Please try again.");
       }
     } finally {
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
   const resetPassword = async () => {
+    if (isBusy) return;
+
     const trimmedEmail = email.trim();
     if (!isValidEmail(trimmedEmail)) {
       setError(
@@ -79,9 +102,13 @@ const SignIn = () => {
     setError("");
     try {
       await sendPasswordReset(trimmedEmail);
-      Alert.alert("Check your email", passwordResetNotice);
+      if (isMountedRef.current) {
+        Alert.alert("Check your email", passwordResetNotice);
+      }
     } catch (resetError) {
       console.error("Password reset request failed:", resetError);
+      if (!isMountedRef.current) return;
+
       if (resetError.code === "auth/user-not-found") {
         Alert.alert("Check your email", passwordResetNotice);
       } else if (resetError.code === "auth/invalid-email") {
@@ -94,7 +121,9 @@ const SignIn = () => {
         setError("Could not send the reset email. Please try again.");
       }
     } finally {
-      setIsSendingReset(false);
+      if (isMountedRef.current) {
+        setIsSendingReset(false);
+      }
     }
   };
 
@@ -107,11 +136,14 @@ const SignIn = () => {
         accessibilityLabel="Email"
         autoCapitalize="none"
         autoComplete="email"
+        blurOnSubmit={false}
+        editable={!isBusy}
         keyboardType="email-address"
         onChangeText={(text) => {
           setEmail(text);
           setError("");
         }}
+        onSubmitEditing={() => passwordInputRef.current?.focus()}
         placeholder="Email"
         returnKeyType="next"
         style={styles.input}
@@ -119,9 +151,11 @@ const SignIn = () => {
         value={email}
       />
       <TextInput
+        ref={passwordInputRef}
         accessibilityLabel="Password"
         autoCapitalize="none"
         autoComplete="password"
+        editable={!isBusy}
         onChangeText={(text) => {
           setPassword(text);
           setError("");
@@ -137,7 +171,7 @@ const SignIn = () => {
 
       <Pressable
         accessibilityRole="button"
-        disabled={isSendingReset}
+        disabled={isBusy}
         onPress={resetPassword}
         style={styles.forgotButton}
       >
@@ -156,11 +190,11 @@ const SignIn = () => {
 
       <Pressable
         accessibilityRole="button"
-        disabled={isSubmitting}
+        disabled={isBusy}
         onPress={signIn}
         style={({ pressed }) => [
           styles.button,
-          (pressed || isSubmitting) && styles.buttonDisabled,
+          (pressed || isBusy) && styles.buttonDisabled,
         ]}
       >
         {isSubmitting ? (
@@ -175,7 +209,9 @@ const SignIn = () => {
           Don&apos;t have an account?{"\u00a0"}
           <Text
             accessibilityRole="link"
-            onPress={() => navigation.navigate("SignUp")}
+            onPress={() => {
+              if (!isBusy) navigation.navigate("SignUp");
+            }}
             style={styles.accountLink}
           >
             Sign up

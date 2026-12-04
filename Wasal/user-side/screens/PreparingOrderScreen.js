@@ -1,6 +1,7 @@
-import { View, Text, SafeAreaView, Alert } from "react-native";
+import { useEffect } from "react";
+import { Alert } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
-import React, { useEffect } from "react";
 import * as Animatable from "react-native-animatable";
 import * as Progress from "react-native-progress";
 
@@ -8,20 +9,34 @@ const PreparingOrderScreen = () => {
   const navigation = useNavigation();
 
   useEffect(() => {
-    setTimeout(() => {
-      navigation.navigate("Home");
-      Alert.alert("Order Placed 🎉", "Your order has been placed successfully!", [
-        {
-          text: "OK",
-          onPress: () => navigation.navigate("Order Details"),
-          style: "cancel",
-        },
-      ]);
+    const timerId = setTimeout(() => {
+      navigation.reset({
+        index: 0,
+        routes: [{ name: "Home" }],
+      });
+      Alert.alert(
+        "Order Placed 🎉",
+        "Your order has been placed successfully!",
+        [
+          {
+            text: "View Orders",
+            onPress: () => navigation.navigate("Order Details"),
+          },
+          {
+            text: "OK",
+            style: "cancel",
+          },
+        ]
+      );
     }, 2000);
-  }, []);
+
+    return () => {
+      clearTimeout(timerId);
+    };
+  }, [navigation]);
 
   return (
-    <SafeAreaView className="bg-[#00CCBB] flex-1 justify-center items-center">
+    <SafeAreaView className="bg-[#00CCBB] flex-1 justify-center items-center px-6">
       <Animatable.Image
         source={require("../assets/orderLoding.gif")}
         animation="slideInUp"

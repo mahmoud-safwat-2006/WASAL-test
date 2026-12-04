@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -20,10 +20,21 @@ const SignUp = () => {
   const [error, setError] = useState("");
   const [emailAlreadyExists, setEmailAlreadyExists] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const passwordInputRef = useRef(null);
   const navigation = useNavigation();
   const { createUser } = UserAuth();
 
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const signUp = async () => {
+    if (isSubmitting) return;
+
     const trimmedEmail = email.trim();
     if (!isValidEmail(trimmedEmail)) {
       setError(
@@ -40,10 +51,13 @@ const SignUp = () => {
 
     setIsSubmitting(true);
     setError("");
+    setEmailAlreadyExists(false);
     try {
       await createUser(trimmedEmail, password);
     } catch (signUpError) {
       console.error("Customer sign-up failed:", signUpError);
+      if (!isMountedRef.current) return;
+
       if (signUpError.code === "auth/email-already-in-use") {
         setError("An account already exists for this email. Sign in instead.");
         setEmailAlreadyExists(true);
@@ -53,11 +67,15 @@ const SignUp = () => {
         setError("Your password must be at least 6 characters.");
       } else if (signUpError.code === "auth/network-request-failed") {
         setError("Connection problem. Check your internet and try again.");
+      } else if (signUpError.code === "auth/too-many-requests") {
+        setError("Too many attempts. Please wait and try again.");
       } else {
         setError("Could not create your account. Please try again.");
       }
     } finally {
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -70,12 +88,15 @@ const SignUp = () => {
         accessibilityLabel="Email"
         autoCapitalize="none"
         autoComplete="email"
+        blurOnSubmit={false}
+        editable={!isSubmitting}
         keyboardType="email-address"
         onChangeText={(text) => {
           setEmail(text);
           setError("");
           setEmailAlreadyExists(false);
         }}
+        onSubmitEditing={() => passwordInputRef.current?.focus()}
         placeholder="Email"
         returnKeyType="next"
         style={styles.input}
@@ -83,9 +104,11 @@ const SignUp = () => {
         value={email}
       />
       <TextInput
+        ref={passwordInputRef}
         accessibilityLabel="Password"
         autoCapitalize="none"
         autoComplete="new-password"
+        editable={!isSubmitting}
         onChangeText={(text) => {
           setPassword(text);
           setError("");
@@ -107,6 +130,7 @@ const SignUp = () => {
       {emailAlreadyExists ? (
         <Pressable
           accessibilityRole="button"
+          disabled={isSubmitting}
           onPress={() => navigation.navigate("SignIn")}
           style={styles.signInInstead}
         >
@@ -135,7 +159,9 @@ const SignUp = () => {
           Already have an account?{"\u00a0"}
           <Text
             accessibilityRole="link"
-            onPress={() => navigation.navigate("SignIn")}
+            onPress={() => {
+              if (!isSubmitting) navigation.navigate("SignIn");
+            }}
             style={styles.accountLink}
           >
             Sign in

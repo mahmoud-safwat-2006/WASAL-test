@@ -7,8 +7,11 @@ service cloud.firestore {
 
     function isAdmin() {
       return signedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
         && request.auth.token.get("companyAdmin", false) == true
-        && request.auth.token.get("companyAdminEmail", "") == request.auth.token.email;
+        && request.auth.token.get("companyAdminEmail", "").lower()
+          == request.auth.token.email.lower();
     }
 
     function staffPath() {
@@ -34,7 +37,8 @@ service cloud.firestore {
     }
 
     function isRestaurantStaff(restaurantId) {
-      return signedIn()
+      return restaurantId is string
+        && signedIn()
         && exists(staffPath())
         && get(staffPath()).data.role == "restaurant"
         && (!get(staffPath()).data.keys().hasAny(["status"])
@@ -42,8 +46,43 @@ service cloud.firestore {
         && get(staffPath()).data.restaurantId == restaurantId;
     }
 
+    function validUserProfileFields(data) {
+      return data.firstName is string
+        && data.firstName.size() > 0
+        && data.firstName.size() <= 100
+        && data.lastName is string
+        && data.lastName.size() > 0
+        && data.lastName.size() <= 100
+        && data.phoneNumber is string
+        && data.phoneNumber.size() >= 8
+        && data.phoneNumber.size() <= 24
+        && data.address is string
+        && data.address.size() > 0
+        && data.address.size() <= 300
+        && data.latitude is number
+        && data.latitude >= -90
+        && data.latitude <= 90
+        && data.longitude is number
+        && data.longitude >= -180
+        && data.longitude <= 180;
+    }
+
+    function validDishFields(data) {
+      return data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 120
+        && (!data.keys().hasAny(["image"])
+          || (data.image is string && data.image.size() <= 2048))
+        && (!data.keys().hasAny(["description"])
+          || (data.description is string && data.description.size() <= 500))
+        && data.price is number
+        && data.price > 0
+        && data.price <= 100000;
+    }
+
     function orderBelongsToCustomer(orderId) {
-      return isActiveCustomer()
+      return orderId is string
+        && isActiveCustomer()
         && exists(/databases/$(database)/documents/orders/$(orderId))
         && get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid;
     }
@@ -71,7 +110,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "driverId"])
         && ((resource.data.status == "READY"
               && request.resource.data.status == "DRIVERACCEPTED"
-             && !resource.data.keys().hasAny(["driverId"])
+              && (!resource.data.keys().hasAny(["driverId"]) || resource.data.driverId == null)
               && request.resource.data.driverId == request.auth.uid)
           || (resource.data.driverId == request.auth.uid
               && request.resource.data.driverId == request.auth.uid
@@ -92,18 +131,26 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if signedIn()
         && request.auth.uid == uid
-        && !request.resource.data.keys().hasAny([
-          "accountStatus",
-          "accountStatusChangedAt",
-          "accountStatusChangedBy"
-        ]);
-      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "firstName",
+          "lastName",
+          "phoneNumber",
+          "address",
+          "latitude",
+          "longitude"
+        ])
+        && validUserProfileFields(request.resource.data);
+      allow update: if isActiveCustomer()
         && request.auth.uid == uid
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          "accountStatus",
-          "accountStatusChangedAt",
-          "accountStatusChangedBy"
-        ]);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "firstName",
+          "lastName",
+          "phoneNumber",
+          "address",
+          "latitude",
+          "longitude"
+        ])
+        && validUserProfileFields(request.resource.data);
       allow delete: if false;
     }
 
@@ -114,7 +161,7 @@ service cloud.firestore {
     }
 
     match /platformSettings/{settingId} {
-      allow get: if signedIn();
+      allow get: if isAdmin() || (signedIn() && settingId == "delivery");
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
@@ -128,26 +175,37 @@ service cloud.firestore {
       allow read: if signedIn();
       allow update: if isRestaurantStaff(restaurantId)
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(["name", "image", "address", "genre"]);
+          .hasOnly(["name", "image", "address", "genre"])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.address is string
+        && request.resource.data.address.size() > 0
+        && request.resource.data.address.size() <= 240
+        && request.resource.data.genre is string
+        && request.resource.data.genre.size() > 0
+        && request.resource.data.genre.size() <= 80
+        && (!request.resource.data.keys().hasAny(["image"])
+          || (request.resource.data.image is string && request.resource.data.image.size() <= 2048));
       allow create, delete: if false;
     }
 
     match /dishes/{dishId} {
       allow read: if signedIn();
       allow create: if isRestaurantStaff(request.resource.data.restaurantId)
-        && request.resource.data.keys().hasOnly(
-          ["name", "image", "description", "price", "restaurantId"]
-        )
-        && request.resource.data.name is string
-        && request.resource.data.price is number
-        && request.resource.data.price > 0;
+        && request.resource.data.keys().hasOnly([
+          "name",
+          "image",
+          "description",
+          "price",
+          "restaurantId"
+        ])
+        && validDishFields(request.resource.data);
       allow update: if isRestaurantStaff(resource.data.restaurantId)
         && request.resource.data.restaurantId == resource.data.restaurantId
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(["name", "image", "description", "price"])
-        && request.resource.data.name is string
-        && request.resource.data.price is number
-        && request.resource.data.price > 0;
+        && validDishFields(request.resource.data);
       allow delete: if isRestaurantStaff(resource.data.restaurantId);
     }
 
@@ -160,15 +218,21 @@ service cloud.firestore {
     match /orderDishes/{orderDishId} {
       allow read: if isAdmin()
         || orderBelongsToCustomer(resource.data.orderId)
-        || (exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
+        || (resource.data.orderId is string
+          && exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
           && isRestaurantStaff(
             get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.restaurantId
           ))
-        || (isDriver()
+        || (resource.data.orderId is string
+          && isDriver()
           && exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
           && (get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.status == "READY"
             || get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.driverId == request.auth.uid));
       allow create, update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

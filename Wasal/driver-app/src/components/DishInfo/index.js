@@ -8,8 +8,16 @@ const DishInfo = ({ id, quantity, name }) => {
 
   useEffect(() => {
     let isCancelled = false;
+
     if (name) {
       setDish({ name });
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    if (!id) {
+      setDish({ name: "Dish unavailable" });
       return () => {
         isCancelled = true;
       };
@@ -19,41 +27,56 @@ const DishInfo = ({ id, quantity, name }) => {
       try {
         const docSnap = await getDoc(doc(db, "dishes", id));
         if (isCancelled) return;
-        setDish(docSnap.exists() ? docSnap.data() : { name: "Dish unavailable" });
+        setDish(
+          docSnap.exists() ? docSnap.data() : { name: "Dish unavailable" }
+        );
       } catch (error) {
         console.error("Failed to load dish details:", error);
-        if (!isCancelled) setDish({ name: "Dish unavailable" });
+        if (!isCancelled) {
+          setDish({ name: "Dish unavailable" });
+        }
       }
     };
+
     getDish();
     return () => {
       isCancelled = true;
     };
   }, [id, name]);
-  if (!dish) {
-    return <View />;
-    }
-    
+
+  const parsedQty = Number(quantity);
+  const safeQuantity =
+    Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
+
   return (
     <View style={styles.orderDetailsContainer}>
-      <Text style={styles.orderItemText}>{dish.name}</Text>
-      <Text style={styles.orderItemText}>x {quantity}</Text>
+      <Text
+        style={[styles.orderItemText, styles.orderItemName]}
+        numberOfLines={2}
+      >
+        {dish?.name || "Loading dish..."}
+      </Text>
+      <Text style={styles.orderItemText}>x {safeQuantity}</Text>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   orderDetailsContainer: {
-    display: "flex",
     flexDirection: "row",
     justifyContent: "space-between",
+    alignItems: "flex-start",
+    marginBottom: 5,
+  },
+  orderItemName: {
+    flex: 1,
+    paddingRight: 12,
   },
   orderItemText: {
-    fontSize: 20,
+    fontSize: 18,
     color: "grey",
     fontWeight: "500",
     letterSpacing: 0.5,
-    marginBottom: 5,
   },
 });
 

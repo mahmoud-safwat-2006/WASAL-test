@@ -3,7 +3,7 @@ import { NavigationContainer } from "@react-navigation/native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Navigation from "./src/navigation";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator } from "react-native";
 import { doc, onSnapshot } from "firebase/firestore";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { auth, db } from "./firebase/firebase";
@@ -23,6 +23,7 @@ export default function App() {
     error: "",
   });
   const [showRegistration, setShowRegistration] = useState(false);
+  const [applicationDraft, setApplicationDraft] = useState(null);
 
   useEffect(() => {
     let isCancelled = false;
@@ -35,6 +36,7 @@ export default function App() {
 
       if (!user) {
         setShowRegistration(false);
+        setApplicationDraft(null);
         if (!isCancelled) {
           setSession({
             loading: false,
@@ -61,7 +63,8 @@ export default function App() {
       let applicationReady = false;
       let staff = null;
       let application = null;
-      let error = "";
+      let staffError = "";
+      let applicationError = "";
 
       const publishSession = () => {
         if (isCancelled || !staffReady || !applicationReady) return;
@@ -75,12 +78,18 @@ export default function App() {
           });
           return;
         }
+        if (application?.status === "pending") {
+          setApplicationDraft(null);
+        }
+        const combinedError = staff?.role === "driver"
+          ? ""
+          : staffError || applicationError;
         setSession({
           loading: false,
           user,
           staff,
           application,
-          error,
+          error: combinedError,
         });
       };
 
@@ -88,12 +97,14 @@ export default function App() {
         doc(db, "staff", user.uid),
         (snapshot) => {
           staff = snapshot.exists() ? snapshot.data() : null;
+          staffError = "";
           staffReady = true;
           publishSession();
         },
         (snapshotError) => {
           console.error("Failed to verify driver access:", snapshotError);
-          error = "Could not verify driver access. Check your connection and permissions.";
+          staffError =
+            "Could not verify driver access. Check your connection and permissions.";
           staffReady = true;
           publishSession();
         }
@@ -103,12 +114,14 @@ export default function App() {
         doc(db, "driverApplications", user.uid),
         (snapshot) => {
           application = snapshot.exists() ? snapshot.data() : null;
+          applicationError = "";
           applicationReady = true;
           publishSession();
         },
         (snapshotError) => {
           console.error("Failed to load driver application:", snapshotError);
-          error = "Could not load your application. Check your connection and permissions.";
+          applicationError =
+            "Could not load your application. Check your connection and permissions.";
           applicationReady = true;
           publishSession();
         }
@@ -131,7 +144,14 @@ export default function App() {
     );
   }
 
-  const signOutUser = () => signOut(auth);
+  const signOutUser = async () => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error("Failed to sign out:", error);
+    }
+  };
+
   if (
     session.staff?.role === "driver" &&
     session.staff.status !== "suspended"
@@ -172,7 +192,12 @@ export default function App() {
         <DriverApplicationScreen
           user={session.user}
           application={session.application}
-          onBackToSignIn={() => setShowRegistration(false)}
+          draft={applicationDraft}
+          onDraftChange={setApplicationDraft}
+          onBackToSignIn={() => {
+            setApplicationDraft(null);
+            setShowRegistration(false);
+          }}
           onSignOut={signOutUser}
         />
       </GestureHandlerRootView>

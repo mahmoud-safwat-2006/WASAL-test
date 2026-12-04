@@ -1,18 +1,47 @@
 import { db } from "../../firebase/firebase";
 import Image from "next/image";
-import { doc, deleteDoc } from "firebase/firestore";
+import { deleteDoc, doc } from "firebase/firestore";
 import { useState } from "react";
 
-const MenuItem = ({ setIsActive, dishes, setIsRemoved }) => {
+function getSafeImageSrc(rawUrl) {
+  if (typeof rawUrl !== "string") return "/wasal-icon.png";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "/wasal-icon.png";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+  } catch {
+    return "/wasal-icon.png";
+  }
+  return "/wasal-icon.png";
+}
+
+const MenuItem = ({ setIsActive, dishes = [], loading = false, setIsRemoved }) => {
+  const [deletingId, setDeletingId] = useState("");
   const [error, setError] = useState("");
+
+  const safeDishes = Array.isArray(dishes) ? dishes : [];
+
   const handleRemove = async (id) => {
+    if (!id || deletingId) return;
+    setDeletingId(id);
     setError("");
     try {
       await deleteDoc(doc(db, "dishes", id));
-      setIsRemoved(true);
+      if (typeof setIsRemoved === "function") {
+        setIsRemoved(true);
+      }
     } catch (deleteError) {
       console.error("Failed to remove dish:", deleteError);
-      setError("Could not remove this dish. Please try again.");
+      setError(
+        deleteError.code === "permission-denied"
+          ? "Access denied. Only active restaurant staff can remove dishes."
+          : "Could not remove this dish. Please try again."
+      );
+    } finally {
+      setDeletingId("");
     }
   };
 
@@ -22,9 +51,10 @@ const MenuItem = ({ setIsActive, dishes, setIsRemoved }) => {
         <div>
           <h4 className="text-gray-800 text-3xl font-bold">Menu</h4>
         </div>
-        <div
+        <button
+          type="button"
           onClick={() => setIsActive(true)}
-          className="cursor-pointer inline-flex items-center justify-center gap-1 py-2 px-3 mt-2 font-medium text-sm text-center text-gray-700 bg-green-100 border-l-4 border-b-4 border-green-500 hover:bg-green-100 active:bg-green-400 duration-150 rounded-xl sm:mt-0"
+          className="cursor-pointer inline-flex items-center justify-center gap-1 py-2 px-3 mt-2 font-medium text-sm text-center text-gray-700 bg-green-100 border-l-4 border-b-4 border-green-500 hover:bg-green-200 active:bg-green-400 duration-150 rounded-xl sm:mt-0"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -41,43 +71,71 @@ const MenuItem = ({ setIsActive, dishes, setIsRemoved }) => {
             />
           </svg>
           Add Dish
-        </div>
+        </button>
       </div>
+
       {error && (
         <p role="alert" className="mt-4 text-sm text-red-600">
           {error}
         </p>
       )}
-      <ul className="mt-12 divide-y">
-        {dishes.map((item, index) => (
-          <li key={index} className="py-5 flex items-start justify-between">
-            <div className="flex gap-3">
-              <Image
-                src={item.image || "/wasal-icon.png"}
-                alt={item.name}
-                width={80}
-                height={80}
-                unoptimized
-                className="flex-none w-20 h-20 rounded-xl object-cover"
-              />
-              <div>
-                <span className="block text-lg text-gray-700 font-bold">
-                  {item.name}
-                </span>
-                <span className="block text-lg text-gray-600">
-                  Rs. {item.price}
-                </span>
-              </div>
-            </div>
-            <div
-              onClick={(i) => handleRemove(item.id)}
-              className="cursor-pointer p-2 text-sm font-semibold text-red-600 bg-red-100 border-l-4 border-b-4 border-red-400 hover:bg-red-100 active:bg-red-400 duration-150 rounded-xl"
-            >
-              Remove
-            </div>
-          </li>
-        ))}
-      </ul>
+
+      {loading ? (
+        <p className="mt-10 text-gray-500">Loading menu...</p>
+      ) : safeDishes.length === 0 ? (
+        <p className="mt-10 text-gray-600 font-medium">
+          No dishes added yet. Click &quot;Add Dish&quot; to create your menu.
+        </p>
+      ) : (
+        <ul className="mt-12 divide-y">
+          {safeDishes.map((item) => {
+            const numericPrice = Number(item.price);
+            const formattedPrice = Number.isFinite(numericPrice)
+              ? numericPrice.toFixed(2)
+              : "0.00";
+            const isDeleting = deletingId === item.id;
+
+            return (
+              <li
+                key={item.id}
+                className="py-5 flex items-start justify-between gap-4"
+              >
+                <div className="flex gap-3 min-w-0">
+                  <Image
+                    src={getSafeImageSrc(item.image)}
+                    alt={item.name || "Dish"}
+                    width={80}
+                    height={80}
+                    unoptimized
+                    className="flex-none w-20 h-20 rounded-xl object-cover"
+                  />
+                  <div className="min-w-0">
+                    <span className="block text-lg text-gray-700 font-bold truncate">
+                      {item.name || "Untitled dish"}
+                    </span>
+                    <span className="block text-lg text-gray-600">
+                      Rs. {formattedPrice}
+                    </span>
+                    {item.description ? (
+                      <span className="block text-sm text-gray-500 mt-1">
+                        {item.description}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(deletingId)}
+                  onClick={() => handleRemove(item.id)}
+                  className="shrink-0 cursor-pointer p-2 text-sm font-semibold text-red-600 bg-red-100 border-l-4 border-b-4 border-red-400 hover:bg-red-200 active:bg-red-400 duration-150 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isDeleting ? "Removing..." : "Remove"}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </>
   );
 };

@@ -1,4 +1,13 @@
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 const statusCopy = {
   pending: {
@@ -11,10 +20,40 @@ const statusCopy = {
     message:
       "Your driver access is currently paused. Contact Wasal support for more information.",
   },
+  rejected: {
+    title: "Application not approved",
+    message:
+      "Your driver application was not approved. Contact Wasal support for more details.",
+  },
 };
 
 const DriverStatusScreen = ({ status, onSignOut }) => {
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const isMountedRef = useRef(true);
   const copy = statusCopy[status] || statusCopy.pending;
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleSignOut = async () => {
+    if (isSigningOut || !onSignOut) return;
+    setIsSigningOut(true);
+    try {
+      await onSignOut();
+    } catch (error) {
+      console.error("Failed to sign out:", error);
+      if (isMountedRef.current) {
+        Alert.alert("Sign Out Failed", "Could not sign out. Please try again.");
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSigningOut(false);
+      }
+    }
+  };
 
   return (
     <View style={styles.container}>
@@ -28,10 +67,18 @@ const DriverStatusScreen = ({ status, onSignOut }) => {
         <Text style={styles.message}>{copy.message}</Text>
         <Pressable
           accessibilityRole="button"
-          onPress={onSignOut}
-          style={styles.button}
+          disabled={isSigningOut}
+          onPress={handleSignOut}
+          style={({ pressed }) => [
+            styles.button,
+            (pressed || isSigningOut) && styles.buttonDisabled,
+          ]}
         >
-          <Text style={styles.buttonText}>Sign out</Text>
+          {isSigningOut ? (
+            <ActivityIndicator color="white" />
+          ) : (
+            <Text style={styles.buttonText}>Sign out</Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -46,6 +93,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#f4f8f7",
   },
   card: {
+    width: "100%",
+    maxWidth: 480,
+    alignSelf: "center",
     padding: 24,
     borderRadius: 24,
     backgroundColor: "white",
@@ -76,6 +126,9 @@ const styles = StyleSheet.create({
     marginTop: 24,
     borderRadius: 12,
     backgroundColor: "#0b847c",
+  },
+  buttonDisabled: {
+    opacity: 0.65,
   },
   buttonText: {
     color: "white",

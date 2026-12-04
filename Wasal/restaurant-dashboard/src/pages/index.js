@@ -1,7 +1,8 @@
-import React from "react";
-import Sidebar from "../../src/components/Sidebar";
+import Sidebar from "../components/Sidebar";
 
 const Home = ({ restaurantId, onSignOut, staffUser }) => {
+  if (!restaurantId) return null;
+
   return (
     <Sidebar
       onSignOut={onSignOut}

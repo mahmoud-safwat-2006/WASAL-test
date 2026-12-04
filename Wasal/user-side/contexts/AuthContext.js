@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -16,7 +17,7 @@ import {
 import { auth, db } from "../firebase";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 
-const UserContext = createContext();
+const UserContext = createContext(null);
 
 export const AuthContextProvider = ({ children }) => {
   const [user, setUser] = useState(undefined);
@@ -68,57 +69,89 @@ export const AuthContextProvider = ({ children }) => {
     };
   }, [loadUserProfile]);
 
-  const createUser = (email, password) => {
+  const createUser = useCallback((email, password) => {
     return createUserWithEmailAndPassword(auth, email, password);
-  };
+  }, []);
 
-  const signOutUser = () => {
+  const signOutUser = useCallback(() => {
     return signOut(auth);
-  };
+  }, []);
 
-  const signInUser = (email, password) => {
+  const signInUser = useCallback((email, password) => {
     return signInWithEmailAndPassword(auth, email, password);
-  };
+  }, []);
 
-  const sendPasswordReset = (email) => {
-    return sendPasswordResetEmail(auth, email.trim());
-  };
+  const sendPasswordReset = useCallback((email) => {
+    const trimmedEmail = String(email || "").trim();
+    return sendPasswordResetEmail(auth, trimmedEmail);
+  }, []);
 
-  const saveUserProfile = async (profile) => {
-    if (!user?.uid) {
-      throw new Error("You must be signed in to save profile details.");
-    }
+  const saveUserProfile = useCallback(
+    async (profile) => {
+      const activeUid = auth.currentUser?.uid || user?.uid;
+      if (!activeUid) {
+        throw new Error("You must be signed in to save profile details.");
+      }
 
-    await setDoc(doc(db, "user", user.uid), profile, { merge: true });
-    setDbUser(profile);
-  };
+      await setDoc(doc(db, "user", activeUid), profile, { merge: true });
+
+      if (auth.currentUser?.uid === activeUid) {
+        profileRequestId.current += 1;
+        setProfileError(null);
+        setDbUser((prev) => ({
+          ...(prev || {}),
+          ...profile,
+        }));
+      }
+    },
+    [user?.uid]
+  );
 
   const retryProfileLoad = useCallback(
-    () => loadUserProfile(user),
+    () => loadUserProfile(auth.currentUser || user),
     [loadUserProfile, user]
   );
 
+  const contextValue = useMemo(
+    () => ({
+      createUser,
+      user,
+      signOutUser,
+      signInUser,
+      sendPasswordReset,
+      saveUserProfile,
+      dbUser,
+      authLoading,
+      profileLoading,
+      profileError,
+      retryProfileLoad,
+    }),
+    [
+      authLoading,
+      createUser,
+      dbUser,
+      profileError,
+      profileLoading,
+      retryProfileLoad,
+      saveUserProfile,
+      sendPasswordReset,
+      signInUser,
+      signOutUser,
+      user,
+    ]
+  );
+
   return (
-    <UserContext.Provider
-      value={{
-        createUser,
-        user,
-        signOutUser,
-        signInUser,
-        sendPasswordReset,
-        saveUserProfile,
-        dbUser,
-        authLoading,
-        profileLoading,
-        profileError,
-        retryProfileLoad,
-      }}
-    >
+    <UserContext.Provider value={contextValue}>
       {children}
     </UserContext.Provider>
   );
 };
 
 export const UserAuth = () => {
-  return useContext(UserContext);
+  const context = useContext(UserContext);
+  if (!context) {
+    throw new Error("UserAuth must be used within an AuthContextProvider.");
+  }
+  return context;
 };

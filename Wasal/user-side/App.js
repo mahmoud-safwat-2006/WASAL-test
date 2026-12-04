@@ -1,23 +1,24 @@
-import { StatusBar } from "expo-status-bar";
 import React from "react";
 import { NavigationContainer } from "@react-navigation/native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { Provider } from "react-redux";
+import MapLibreGL from "@maplibre/maplibre-react-native";
 import RootNavigator from "./navigation/RootNavigator";
 import { store } from "./store.js";
-import { Provider } from "react-redux";
-import { Text, View } from "react-native";
 import { AuthContextProvider } from "./contexts/AuthContext";
-import MapLibreGL from "@maplibre/maplibre-react-native";
 
 MapLibreGL.setAccessToken(null);
 
 export default function App() {
   return (
-    <NavigationContainer>
-      <AuthContextProvider>
-        <Provider store={store}>
-          <RootNavigator />
-        </Provider>
-      </AuthContextProvider>
-    </NavigationContainer>
+    <SafeAreaProvider>
+      <Provider store={store}>
+        <AuthContextProvider>
+          <NavigationContainer>
+            <RootNavigator />
+          </NavigationContainer>
+        </AuthContextProvider>
+      </Provider>
+    </SafeAreaProvider>
   );
 }

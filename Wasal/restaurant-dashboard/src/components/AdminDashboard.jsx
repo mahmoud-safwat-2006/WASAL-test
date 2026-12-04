@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   collection,
   doc,
   getDoc,
   getDocs,
   limit,
-  query,
   orderBy,
+  query,
   where,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
@@ -53,6 +53,41 @@ const dateLabel = (timestamp) => {
   return timestamp.toDate().toLocaleString();
 };
 
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isValidCoordinate(value, min, max) {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function isValidServiceableArea(area) {
+  if (!Array.isArray(area) || area.length === 0) return false;
+  const polygons = Array.isArray(area[0]) ? area : [area];
+  if (polygons.length > 10) return false;
+  const totalVertices = polygons.reduce(
+    (sum, polygon) => sum + (Array.isArray(polygon) ? polygon.length : 0),
+    0
+  );
+  if (totalVertices > 100) return false;
+  return polygons.every(
+    (polygon) =>
+      Array.isArray(polygon) &&
+      polygon.length >= 3 &&
+      polygon.every(
+        (point) =>
+          point &&
+          isValidCoordinate(point.latitude, -90, 90) &&
+          isValidCoordinate(point.longitude, -180, 180)
+      )
+  );
+}
+
 const AdminDashboard = ({ adminUser, onSignOut }) => {
   const [activeSection, setActiveSection] = useState("drivers");
   const [records, setRecords] = useState([]);
@@ -71,24 +106,37 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   });
   const [settingsConfigured, setSettingsConfigured] = useState(false);
   const [areaText, setAreaText] = useState(JSON.stringify(defaultArea, null, 2));
+  const [reasonModal, setReasonModal] = useState(null);
+  const [reasonText, setReasonText] = useState("");
+  const [reasonError, setReasonError] = useState("");
+
+  const requestIdRef = useRef(0);
 
   const loadSection = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError("");
     setMessage("");
+
     try {
       if (activeSection === "drivers") {
         const [applicationsSnapshot, driversSnapshot] = await Promise.all([
           getDocs(
             query(
               collection(db, "driverApplications"),
-              where("status", "==", "pending")
+              where("status", "==", "pending"),
+              limit(200)
             )
           ),
           getDocs(
-            query(collection(db, "staff"), where("role", "==", "driver"))
+            query(
+              collection(db, "staff"),
+              where("role", "==", "driver"),
+              limit(200)
+            )
           ),
         ]);
+        if (requestId !== requestIdRef.current) return false;
         setPendingApplications(
           applicationsSnapshot.docs.map((snapshot) => ({
             ...snapshot.data(),
@@ -103,9 +151,16 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
         );
       } else if (activeSection === "restaurants") {
         const [snapshot, managersSnapshot] = await Promise.all([
-          getDocs(collection(db, "restaurants")),
-          getDocs(query(collection(db, "staff"), where("role", "==", "restaurant"))),
+          getDocs(query(collection(db, "restaurants"), limit(200))),
+          getDocs(
+            query(
+              collection(db, "staff"),
+              where("role", "==", "restaurant"),
+              limit(200)
+            )
+          ),
         ]);
+        if (requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((restaurant) => ({
             ...restaurant.data(),
@@ -126,6 +181,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             limit(100)
           )
         );
+        if (requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((order) => ({ ...order.data(), id: order.id }))
         );
@@ -133,13 +189,13 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
         const snapshot = await getDocs(
           query(collection(db, "user"), limit(100))
         );
+        if (requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((user) => ({ ...user.data(), id: user.id }))
         );
       } else if (activeSection === "operations") {
-        const snapshot = await getDoc(
-          doc(db, "platformSettings", "delivery")
-        );
+        const snapshot = await getDoc(doc(db, "platformSettings", "delivery"));
+        if (requestId !== requestIdRef.current) return false;
         setSettingsConfigured(snapshot.exists());
         const nextSettings = snapshot.exists()
           ? {
@@ -160,10 +216,14 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             limit(100)
           )
         );
-        setRecords(snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id })));
+        if (requestId !== requestIdRef.current) return false;
+        setRecords(
+          snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id }))
+        );
       }
       return true;
     } catch (loadError) {
+      if (requestId !== requestIdRef.current) return false;
       console.error(`Failed to load admin ${activeSection}:`, loadError);
       setError(
         loadError.code === "permission-denied"
@@ -172,12 +232,17 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       );
       return false;
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeSection]);
 
   useEffect(() => {
     loadSection();
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [loadSection]);
 
   const runAction = async (id, action, successMessage) => {
@@ -199,22 +264,54 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     }
   };
 
-  const reviewApplication = (application, decision) => {
-    const reason =
-      decision === "rejected"
-        ? window.prompt("Enter a reason the applicant can act on:")
-        : "";
-    if (decision === "rejected" && !reason?.trim()) return;
+  const openReasonPrompt = (config) => {
+    setReasonText("");
+    setReasonError("");
+    setReasonModal(config);
+  };
 
-    return runAction(
+  const submitReasonModal = async (event) => {
+    event.preventDefault();
+    const trimmedReason = reasonText.trim();
+    if (!trimmedReason || trimmedReason.length > 500) {
+      setReasonError("Enter a reason between 1 and 500 characters.");
+      return;
+    }
+    const currentModal = reasonModal;
+    setReasonModal(null);
+    await currentModal.onConfirm(trimmedReason);
+  };
+
+  const reviewApplication = (application, decision) => {
+    if (decision === "rejected") {
+      openReasonPrompt({
+        title: "Reject driver application",
+        label: "Reason the applicant can act on",
+        confirmLabel: "Confirm rejection",
+        onConfirm: (reason) =>
+          runAction(
+            application.id,
+            () =>
+              callAdminFunction("reviewDriverApplication", {
+                uid: application.id,
+                decision: "rejected",
+                reason,
+              }),
+            "Application rejected."
+          ),
+      });
+      return;
+    }
+
+    runAction(
       application.id,
       () =>
         callAdminFunction("reviewDriverApplication", {
           uid: application.id,
-          decision,
-          reason: reason?.trim() || "",
+          decision: "approved",
+          reason: "",
         }),
-      `Application ${decision}.`
+      "Application approved."
     );
   };
 
@@ -251,11 +348,37 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
 
   const saveRestaurant = (event) => {
     event.preventDefault();
+    const trimmedName = restaurantForm.name.trim();
+    const trimmedAddress = restaurantForm.address.trim();
+    const trimmedGenre = restaurantForm.genre.trim();
+    const trimmedImage = restaurantForm.image.trim();
+    const lat = Number(restaurantForm.lat);
+    const lng = Number(restaurantForm.lng);
+
+    if (!trimmedName || !trimmedAddress || !trimmedGenre) {
+      setError("Restaurant name, address, and category are required.");
+      return;
+    }
+    if (!isValidCoordinate(lat, -90, 90) || !isValidCoordinate(lng, -180, 180)) {
+      setError("Latitude must be between -90 and 90, and longitude between -180 and 180.");
+      return;
+    }
+    if (trimmedImage && !isValidHttpUrl(trimmedImage)) {
+      setError("Image URL must be a valid http or https link.");
+      return;
+    }
+
     const data = {
-      ...restaurantForm,
-      lat: Number(restaurantForm.lat),
-      lng: Number(restaurantForm.lng),
+      id: restaurantForm.id,
+      name: trimmedName,
+      address: trimmedAddress,
+      genre: trimmedGenre,
+      image: trimmedImage,
+      lat,
+      lng,
+      isActive: Boolean(restaurantForm.isActive),
     };
+
     return runAction(
       restaurantForm.id || "new-restaurant",
       async () => {
@@ -289,21 +412,30 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   };
 
   const cancelOrder = (order) => {
-    const reason = window.prompt("Enter the cancellation reason:");
-    if (!reason?.trim()) return;
-    return runAction(
-      order.id,
-      () =>
-        callAdminFunction("cancelOrder", {
-          orderId: order.id,
-          reason: reason.trim(),
-        }),
-      "Order cancelled."
-    );
+    openReasonPrompt({
+      title: `Cancel order #${order.id}`,
+      label: "Cancellation reason",
+      confirmLabel: "Cancel order",
+      onConfirm: (reason) =>
+        runAction(
+          order.id,
+          () =>
+            callAdminFunction("cancelOrder", {
+              orderId: order.id,
+              reason,
+            }),
+          "Order cancelled."
+        ),
+    });
   };
 
   const saveOperations = (event) => {
     event.preventDefault();
+    const numericFee = Number(settings.deliveryFee);
+    if (!Number.isFinite(numericFee) || numericFee < 0 || numericFee > 100000) {
+      setError("Delivery fee must be between 0 and 100000.");
+      return;
+    }
     let serviceableArea;
     try {
       serviceableArea = JSON.parse(areaText);
@@ -311,11 +443,18 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       setError("Service area must be valid JSON coordinates.");
       return;
     }
+    if (!isValidServiceableArea(serviceableArea)) {
+      setError(
+        "Service area must be a valid polygon or array of polygons (at least 3 valid lat/lng points each, max 100 points total)."
+      );
+      return;
+    }
+
     return runAction(
       "delivery-settings",
       () =>
         callAdminFunction("updatePlatformSettings", {
-          deliveryFee: Number(settings.deliveryFee),
+          deliveryFee: Math.round(numericFee * 100) / 100,
           serviceableArea,
         }),
       "Delivery settings saved."
@@ -384,6 +523,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             </ActionButton>
           </article>
         ))}
+        {!records.length ? <EmptyState>No approved drivers found.</EmptyState> : null}
       </Section>
     </>
   );
@@ -410,6 +550,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
                 setRestaurantForm({
                   ...emptyRestaurant,
                   ...restaurant,
+                  isActive: restaurant.isActive !== false,
                   lat: String(restaurant.lat ?? ""),
                   lng: String(restaurant.lng ?? ""),
                 });
@@ -450,13 +591,13 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
         <Section title={restaurantForm.id ? "Edit restaurant" : "Add restaurant"}>
           <form className="space-y-3" onSubmit={saveRestaurant}>
             {[
-              ["name", "Restaurant name"],
-              ["address", "Address"],
-              ["genre", "Category"],
-              ["image", "Image URL (optional)"],
-              ["lat", "Latitude"],
-              ["lng", "Longitude"],
-            ].map(([name, label]) => (
+              ["name", "Restaurant name", "text"],
+              ["address", "Address", "text"],
+              ["genre", "Category", "text"],
+              ["image", "Image URL (optional)", "url"],
+              ["lat", "Latitude", "number"],
+              ["lng", "Longitude", "number"],
+            ].map(([name, label, inputType]) => (
               <label className="block text-sm font-medium" key={name}>
                 {label}
                 <input
@@ -468,7 +609,8 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
                     }))
                   }
                   required={name !== "image"}
-                  type="text"
+                  step={inputType === "number" ? "any" : undefined}
+                  type={inputType}
                   value={restaurantForm[name]}
                 />
               </label>
@@ -495,37 +637,44 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
                 onClick={() => setRestaurantForm(emptyRestaurant)}
                 type="button"
               >
-                Clear
+                Cancel edit
               </button>
             ) : null}
           </form>
         </Section>
-        <Section title="Assign a restaurant manager">
+
+        <Section title="Assign restaurant manager">
           <form className="space-y-3" onSubmit={assignManager}>
-            <select
-              className="w-full rounded-lg border p-2"
-              onChange={(event) =>
-                setManagerRestaurantId(event.target.value)
-              }
-              value={managerRestaurantId}
-            >
-              <option value="">Select a restaurant</option>
-              {records.map((restaurant) => (
-                <option key={restaurant.id} value={restaurant.id}>
-                  {restaurant.name}
-                </option>
-              ))}
-            </select>
-            <input
-              autoComplete="email"
-              className="w-full rounded-lg border p-2"
-              onChange={(event) => setManagerEmail(event.target.value)}
-              placeholder="Existing Firebase account email"
-              required
-              type="email"
-              value={managerEmail}
-            />
-            <ActionButton>Assign manager</ActionButton>
+            <label className="block text-sm font-medium">
+              Restaurant
+              <select
+                className="mt-1 w-full rounded-lg border bg-white p-2"
+                onChange={(event) => setManagerRestaurantId(event.target.value)}
+                required
+                value={managerRestaurantId}
+              >
+                <option value="">Select a restaurant</option>
+                {records.map((restaurant) => (
+                  <option key={restaurant.id} value={restaurant.id}>
+                    {restaurant.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm font-medium">
+              Manager account email
+              <input
+                className="mt-1 w-full rounded-lg border p-2"
+                onChange={(event) => setManagerEmail(event.target.value)}
+                placeholder="manager@example.com"
+                required
+                type="email"
+                value={managerEmail}
+              />
+            </label>
+            <ActionButton disabled={Boolean(busyId)}>
+              Assign manager
+            </ActionButton>
           </form>
         </Section>
       </div>
@@ -618,6 +767,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
           <input
             className="mt-1 w-full rounded-lg border p-3"
             min="0"
+            max="100000"
             onChange={(event) =>
               setSettings((current) => ({
                 ...current,
@@ -631,7 +781,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
           />
         </label>
         <label className="block text-sm font-medium">
-          Service area polygon (JSON array of latitude/longitude points)
+          Service area polygon (JSON array of latitude/longitude points or polygons)
           <textarea
             className="mt-1 min-h-64 w-full rounded-lg border p-3 font-mono text-xs"
             onChange={(event) => setAreaText(event.target.value)}
@@ -640,7 +790,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
           />
         </label>
         <p className="text-sm text-gray-500">
-          Points must form a polygon. New orders outside this service area are rejected by the server.
+          Points must form valid polygon(s). New orders outside this service area are rejected by the server.
         </p>
         <ActionButton disabled={busyId === "delivery-settings"}>
           Save delivery settings
@@ -679,6 +829,53 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
 
   return (
     <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+      {reasonModal ? (
+        <div
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reason-modal-title"
+        >
+          <form
+            onSubmit={submitReasonModal}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <h2 id="reason-modal-title" className="text-lg font-bold text-slate-900">
+              {reasonModal.title}
+            </h2>
+            <label className="block text-sm font-medium text-slate-700">
+              {reasonModal.label}
+              <textarea
+                autoFocus
+                className="mt-2 min-h-28 w-full rounded-lg border p-3 text-sm"
+                maxLength={500}
+                onChange={(event) => {
+                  setReasonText(event.target.value);
+                  setReasonError("");
+                }}
+                required
+                value={reasonText}
+              />
+            </label>
+            {reasonError ? (
+              <p role="alert" className="text-sm text-red-600">
+                {reasonError}
+              </p>
+            ) : null}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-lg border px-4 py-2 text-sm font-semibold text-slate-700"
+                onClick={() => setReasonModal(null)}
+              >
+                Cancel
+              </button>
+              <ActionButton tone="danger">{reasonModal.confirmLabel}</ActionButton>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
       <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold text-emerald-800">

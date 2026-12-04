@@ -10,33 +10,53 @@ import BottomSheet from "@gorhom/bottom-sheet";
 import OrderItem from "../../components/OrderItem";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Entypo } from "@expo/vector-icons";
-import { db } from "../../../firebase/firebase.js";
+import { auth, db } from "../../../firebase/firebase.js";
 import { MAP_STYLE_URL } from "../../mapConfig";
 import * as Location from "expo-location";
 import {
   collection,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   where,
-  orderBy,
-  onSnapshot,
 } from "firebase/firestore";
 
+const ACTIVE_DRIVER_STATUSES = ["DRIVERACCEPTED", "DRIVERPICKEDUP"];
+
+function hasValidRestaurantCoords(order) {
+  return (
+    typeof order?.restaurantLatitude === "number" &&
+    Number.isFinite(order.restaurantLatitude) &&
+    typeof order?.restaurantLongitude === "number" &&
+    Number.isFinite(order.restaurantLongitude)
+  );
+}
+
 const OrdersScreen = ({ onSignOut }) => {
-  const [orders, setOrders] = useState([]);
+  const [availableOrders, setAvailableOrders] = useState([]);
+  const [activeOrders, setActiveOrders] = useState([]);
   const [ordersError, setOrdersError] = useState("");
   const [locationError, setLocationError] = useState("");
+  const [hasLocationPermission, setHasLocationPermission] = useState(false);
 
   useEffect(() => {
     let isCancelled = false;
     Location.requestForegroundPermissionsAsync()
       .then(({ status }) => {
-        if (!isCancelled && status !== "granted") {
+        if (isCancelled) return;
+        if (status !== "granted") {
+          setHasLocationPermission(false);
           setLocationError("Allow location access to show your position on the map.");
+        } else {
+          setHasLocationPermission(true);
+          setLocationError("");
         }
       })
       .catch((error) => {
         console.error("Failed to request location permission:", error);
         if (!isCancelled) {
+          setHasLocationPermission(false);
           setLocationError("Could not access your location.");
         }
       });
@@ -47,36 +67,81 @@ const OrdersScreen = ({ onSignOut }) => {
   }, []);
 
   useEffect(() => {
+    let isMounted = true;
     const ordersRef = collection(db, "orders");
-    const q = query(
+    const driverUid = auth.currentUser?.uid;
+
+    const readyOrdersQuery = query(
       ordersRef,
       where("status", "==", "READY"),
-      orderBy("createdAt", "desc")
+      orderBy("createdAt", "desc"),
+      limit(50)
     );
 
-    const unsubscribe = onSnapshot(
-      q,
+    const unsubscribeReady = onSnapshot(
+      readyOrdersQuery,
       (querySnapshot) => {
-        setOrders(querySnapshot.docs.map((orderDoc) => ({
-          ...orderDoc.data(),
-          id: orderDoc.id,
-        })));
+        if (!isMounted) return;
+        setAvailableOrders(
+          querySnapshot.docs.map((orderDoc) => ({
+            ...orderDoc.data(),
+            id: orderDoc.id,
+          }))
+        );
         setOrdersError("");
       },
       (error) => {
+        if (!isMounted) return;
         console.error("Failed to load available orders:", error);
         setOrdersError("Could not load orders. Check your connection and permissions.");
       }
     );
 
-    return unsubscribe; // Cleanup function to unsubscribe from real-time updates
-  }, []);
+    let unsubscribeActive = () => {};
+    if (driverUid) {
+      const activeOrdersQuery = query(
+        ordersRef,
+        where("driverId", "==", driverUid),
+        where("status", "in", ACTIVE_DRIVER_STATUSES),
+        orderBy("createdAt", "desc"),
+        limit(20)
+      );
 
+      unsubscribeActive = onSnapshot(
+        activeOrdersQuery,
+        (querySnapshot) => {
+          if (!isMounted) return;
+          setActiveOrders(
+            querySnapshot.docs.map((orderDoc) => ({
+              ...orderDoc.data(),
+              id: orderDoc.id,
+            }))
+          );
+        },
+        (error) => {
+          if (!isMounted) return;
+          console.error("Failed to load active deliveries:", error);
+          setOrdersError("Could not load your active deliveries.");
+        }
+      );
+    }
+
+    return () => {
+      isMounted = false;
+      unsubscribeReady();
+      unsubscribeActive();
+    };
+  }, []);
 
   const bottomSheetRef = useRef(null);
   const { width, height } = useWindowDimensions();
-
   const snapPoints = useMemo(() => ["12%", "90%"], []);
+
+  const mapOrders = useMemo(
+    () =>
+      [...activeOrders, ...availableOrders].filter(hasValidRestaurantCoords),
+    [activeOrders, availableOrders]
+  );
 
   return (
     <View style={{ backgroundColor: "white", flex: 1 }}>
@@ -91,16 +156,16 @@ const OrdersScreen = ({ onSignOut }) => {
             centerCoordinate: [94.9, 27.47],
             zoomLevel: 11,
           }}
-          followUserLocation
+          followUserLocation={hasLocationPermission}
           followZoomLevel={13}
         />
-        <MapLibreGL.UserLocation visible />
-        {orders.map((order, index) => (
+        {hasLocationPermission ? <MapLibreGL.UserLocation visible /> : null}
+        {mapOrders.map((order) => (
           <MapLibreGL.PointAnnotation
             key={order.id}
             id={`restaurant-${order.id}`}
-            title={order.restaurantName}
-            snippet={order.restaurantAddress}
+            title={order.restaurantName || "Restaurant"}
+            snippet={order.restaurantAddress || ""}
             coordinate={[order.restaurantLongitude, order.restaurantLatitude]}
           >
             <View
@@ -111,6 +176,7 @@ const OrdersScreen = ({ onSignOut }) => {
           </MapLibreGL.PointAnnotation>
         ))}
       </MapLibreGL.MapView>
+
       <Pressable
         accessibilityRole="button"
         onPress={onSignOut}
@@ -127,8 +193,9 @@ const OrdersScreen = ({ onSignOut }) => {
       >
         <Text style={{ color: "#0b847c", fontWeight: "700" }}>Sign out</Text>
       </Pressable>
+
       <BottomSheet ref={bottomSheetRef} snapPoints={snapPoints}>
-        <View style={{ alignItems: "center", marginBottom: 30 }}>
+        <View style={{ alignItems: "center", marginBottom: 16 }}>
           {ordersError ? (
             <Text style={{ color: "red", marginHorizontal: 16, marginBottom: 8 }}>
               {ordersError}
@@ -147,15 +214,50 @@ const OrdersScreen = ({ onSignOut }) => {
               paddingBottom: 5,
             }}
           >
-            You're Online
+            You&apos;re Online
           </Text>
           <Text style={{ letterSpacing: 0.5, color: "grey" }}>
-            Available Orders: {orders.length}
+            Active: {activeOrders.length} · Available: {availableOrders.length}
           </Text>
         </View>
+
         <FlatList
-          data={orders}
+          data={availableOrders}
           keyExtractor={(item) => item.id}
+          ListHeaderComponent={
+            activeOrders.length > 0 ? (
+              <View style={{ marginBottom: 12 }}>
+                <Text
+                  style={{
+                    marginHorizontal: 12,
+                    marginBottom: 4,
+                    fontSize: 15,
+                    fontWeight: "700",
+                    color: "#0b847c",
+                  }}
+                >
+                  My Active Deliveries (Tap to resume)
+                </Text>
+                {activeOrders.map((item) => (
+                  <OrderItem key={item.id} order={item} />
+                ))}
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            activeOrders.length === 0 ? (
+              <Text
+                style={{
+                  textAlign: "center",
+                  color: "grey",
+                  marginTop: 24,
+                  paddingHorizontal: 16,
+                }}
+              >
+                No orders ready for pickup right now.
+              </Text>
+            ) : null
+          }
           renderItem={({ item }) => <OrderItem order={item} />}
         />
       </BottomSheet>
