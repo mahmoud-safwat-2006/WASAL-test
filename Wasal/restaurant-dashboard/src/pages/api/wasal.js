@@ -4,6 +4,16 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 
 const COMPANY_ADMIN_EMAIL = "mahmoudsafwat118@gmail.com";
 const MAX_QUANTITY_PER_DISH = 50;
+const MAX_DELIVERY_FEE = 100000;
+const MAX_DISH_PRICE = 1000000;
+
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  "https://wasal-dashboard-omega.vercel.app",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "http://localhost:8081",
+  "http://localhost:19006",
+]);
 
 const DEFAULT_DELIVERY_SETTINGS = {
   deliveryFee: 40,
@@ -28,22 +38,89 @@ class ApiError extends Error {
   }
 }
 
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function getAllowedOrigin(req) {
+  const origin = req.headers?.origin;
+  if (typeof origin !== "string" || !origin.trim()) {
+    return null;
+  }
+
+  const normalizedOrigin = origin.trim();
+  if (DEFAULT_ALLOWED_ORIGINS.has(normalizedOrigin)) {
+    return normalizedOrigin;
+  }
+
+  const host = req.headers?.host;
+  if (typeof host === "string" && host.trim()) {
+    const cleanHost = host.trim();
+    if (
+      normalizedOrigin === `https://${cleanHost}` ||
+      normalizedOrigin === `http://${cleanHost}`
+    ) {
+      return normalizedOrigin;
+    }
+  }
+
+  const extraOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (extraOrigins.includes(normalizedOrigin)) {
+    return normalizedOrigin;
+  }
+
+  return null;
+}
+
 function getServiceAccountFromEnv() {
   const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (rawJson && rawJson.trim()) {
-    const parsed = JSON.parse(rawJson);
-    if (typeof parsed.private_key === "string") {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new ApiError(
+        500,
+        "functions/internal",
+        "Server credentials configuration is invalid."
+      );
     }
+    if (
+      !isPlainObject(parsed) ||
+      typeof parsed.project_id !== "string" ||
+      !parsed.project_id.trim() ||
+      typeof parsed.client_email !== "string" ||
+      !parsed.client_email.trim() ||
+      typeof parsed.private_key !== "string" ||
+      !parsed.private_key.trim()
+    ) {
+      throw new ApiError(
+        500,
+        "functions/internal",
+        "Server credentials configuration is incomplete."
+      );
+    }
+    parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
     return parsed;
   }
+
   const projectId = process.env.FIREBASE_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   const privateKey = process.env.FIREBASE_PRIVATE_KEY;
-  if (projectId && clientEmail && privateKey) {
+  if (
+    typeof projectId === "string" &&
+    projectId.trim() &&
+    typeof clientEmail === "string" &&
+    clientEmail.trim() &&
+    typeof privateKey === "string" &&
+    privateKey.trim()
+  ) {
     return {
-      project_id: projectId,
-      client_email: clientEmail,
+      project_id: projectId.trim(),
+      client_email: clientEmail.trim(),
       private_key: privateKey.replace(/\\n/g, "\n"),
     };
   }
@@ -88,11 +165,47 @@ function roundCurrency(value) {
   return Math.round(value * 100) / 100;
 }
 
+function toStrictFiniteNumber(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : NaN;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  return NaN;
+}
+
 function requiredText(value, label, maxLength) {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.trim().length > maxLength
+  ) {
     throw new ApiError(400, "functions/invalid-argument", `${label} is invalid.`);
   }
   return value.trim();
+}
+
+function requiredDocId(value, label, maxLength = 128) {
+  const cleaned = requiredText(value, label, maxLength);
+  if (
+    cleaned === "." ||
+    cleaned === ".." ||
+    cleaned.includes("/") ||
+    /^__.*__$/.test(cleaned)
+  ) {
+    throw new ApiError(400, "functions/invalid-argument", `${label} is invalid.`);
+  }
+  return cleaned;
+}
+
+function requiredEmail(value, label) {
+  const email = requiredText(value, label, 254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ApiError(400, "functions/invalid-argument", `${label} is invalid.`);
+  }
+  return email;
 }
 
 function validateOptionalImageUrl(value) {
@@ -107,8 +220,12 @@ function validateOptionalImageUrl(value) {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error("Invalid protocol");
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error("Invalid URL");
     }
   } catch {
     throw new ApiError(
@@ -133,27 +250,65 @@ function getServiceAreaPolygons(serviceableArea) {
   if (!Array.isArray(serviceableArea) || serviceableArea.length === 0) {
     return null;
   }
-  const polygons = Array.isArray(serviceableArea[0])
-    ? serviceableArea
-    : [serviceableArea];
+  const isMultiPolygon = Array.isArray(serviceableArea[0]);
+  const polygons = isMultiPolygon ? serviceableArea : [serviceableArea];
   if (polygons.length > 10) return null;
+
   const vertexCount = polygons.reduce(
     (total, polygon) => total + (Array.isArray(polygon) ? polygon.length : 0),
     0
   );
   if (vertexCount > 100) return null;
+
   const valid = polygons.every(
     (polygon) =>
       Array.isArray(polygon) &&
       polygon.length >= 3 &&
       polygon.every(
         (coordinate) =>
-          coordinate &&
+          isPlainObject(coordinate) &&
           validCoordinate(coordinate.latitude, -90, 90) &&
           validCoordinate(coordinate.longitude, -180, 180)
       )
   );
+
   return valid ? polygons : null;
+}
+
+function sanitizeServiceableArea(serviceableArea) {
+  if (!Array.isArray(serviceableArea) || serviceableArea.length === 0) {
+    return null;
+  }
+  const isMultiPolygon = Array.isArray(serviceableArea[0]);
+  const rawPolygons = isMultiPolygon ? serviceableArea : [serviceableArea];
+  if (rawPolygons.length > 10) return null;
+
+  let vertexCount = 0;
+  const sanitizedPolygons = [];
+  for (const polygon of rawPolygons) {
+    if (!Array.isArray(polygon) || polygon.length < 3) {
+      return null;
+    }
+    vertexCount += polygon.length;
+    if (vertexCount > 100) return null;
+
+    const cleanPolygon = [];
+    for (const point of polygon) {
+      if (!isPlainObject(point)) return null;
+      const latitude = toStrictFiniteNumber(point.latitude);
+      const longitude = toStrictFiniteNumber(point.longitude);
+      if (!validCoordinate(latitude, -90, 90) || !validCoordinate(longitude, -180, 180)) {
+        return null;
+      }
+      cleanPolygon.push({ latitude, longitude });
+    }
+    sanitizedPolygons.push(cleanPolygon);
+  }
+
+  return {
+    normalizedArea: isMultiPolygon ? sanitizedPolygons : sanitizedPolygons[0],
+    vertexCount,
+  };
 }
 
 function isPointInPolygon(point, polygon) {
@@ -184,13 +339,6 @@ function isPointInServiceArea(point, serviceableArea) {
     : false;
 }
 
-function getServiceAreaVertexCount(serviceableArea) {
-  const polygons = getServiceAreaPolygons(serviceableArea);
-  return polygons
-    ? polygons.reduce((total, polygon) => total + polygon.length, 0)
-    : 0;
-}
-
 async function getAuthUserOrThrow(adminAuth, uid, errorStatus, errorCode, message) {
   try {
     return await adminAuth.getUser(uid);
@@ -203,8 +351,8 @@ async function getAuthUserOrThrow(adminAuth, uid, errorStatus, errorCode, messag
 }
 
 async function requireSignedIn(req, adminAuth) {
-  const authHeader = req.headers.authorization || "";
-  if (!authHeader.startsWith("Bearer ")) {
+  const authHeader = req.headers?.authorization || "";
+  if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
     throw new ApiError(401, "functions/unauthenticated", "Sign in to continue.");
   }
   const token = authHeader.slice(7).trim();
@@ -212,9 +360,22 @@ async function requireSignedIn(req, adminAuth) {
     throw new ApiError(401, "functions/unauthenticated", "Sign in to continue.");
   }
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
+    if (!decoded || typeof decoded.uid !== "string" || !decoded.uid) {
+      throw new Error("Missing UID");
+    }
     return { uid: decoded.uid, token: decoded };
-  } catch {
+  } catch (error) {
+    if (
+      error?.code === "auth/id-token-revoked" ||
+      error?.code === "auth/user-disabled"
+    ) {
+      throw new ApiError(
+        401,
+        "functions/unauthenticated",
+        "Your session expired or was revoked. Sign in again."
+      );
+    }
     throw new ApiError(401, "functions/unauthenticated", "Sign in to continue.");
   }
 }
@@ -250,7 +411,7 @@ async function requireAdmin(authCtx, adminAuth) {
 function auditRecord(authCtx, action, resourceId, details = {}) {
   return {
     actorUid: authCtx.uid,
-    actorEmail: authCtx.token.email || "",
+    actorEmail: normalizeEmail(authCtx.token.email),
     action,
     resourceId,
     details,
@@ -295,12 +456,10 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
     );
   }
 
-  const { orderId, restaurantId, items } = data || {};
+  const { orderId, restaurantId: rawRestaurantId, items } = data || {};
   if (
     typeof orderId !== "string" ||
     !/^[A-Za-z0-9]{20}$/.test(orderId) ||
-    typeof restaurantId !== "string" ||
-    !restaurantId ||
     !Array.isArray(items) ||
     items.length === 0 ||
     items.length > 30
@@ -311,17 +470,23 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
       "The order details are invalid."
     );
   }
+  const restaurantId = requiredDocId(rawRestaurantId, "Restaurant ID", 128);
 
   const normalizedItems = new Map();
   for (const item of items) {
+    if (!isPlainObject(item)) {
+      throw new ApiError(
+        400,
+        "functions/invalid-argument",
+        "The order items are invalid."
+      );
+    }
+    const dishId = requiredDocId(item.dishId, "Dish ID", 128);
     if (
-      !item ||
-      typeof item.dishId !== "string" ||
-      !item.dishId ||
       !Number.isInteger(item.quantity) ||
       item.quantity < 1 ||
       item.quantity > MAX_QUANTITY_PER_DISH ||
-      normalizedItems.has(item.dishId)
+      normalizedItems.has(dishId)
     ) {
       throw new ApiError(
         400,
@@ -329,7 +494,7 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
         "The order items are invalid."
       );
     }
-    normalizedItems.set(item.dishId, item.quantity);
+    normalizedItems.set(dishId, item.quantity);
   }
 
   const orderRef = db.collection("orders").doc(orderId);
@@ -382,13 +547,15 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
     const configuredArea =
       savedSettings.serviceableArea ?? DEFAULT_DELIVERY_SETTINGS.serviceableArea;
     const configuredFee = roundCurrency(
-      Number(savedSettings.deliveryFee ?? DEFAULT_DELIVERY_SETTINGS.deliveryFee)
+      toStrictFiniteNumber(
+        savedSettings.deliveryFee ?? DEFAULT_DELIVERY_SETTINGS.deliveryFee
+      )
     );
     const validArea = Boolean(getServiceAreaPolygons(configuredArea));
-    const restaurantLatitude = Number(restaurant.lat);
-    const restaurantLongitude = Number(restaurant.lng);
-    const userLatitude = Number(user.latitude);
-    const userLongitude = Number(user.longitude);
+    const restaurantLatitude = toStrictFiniteNumber(restaurant.lat);
+    const restaurantLongitude = toStrictFiniteNumber(restaurant.lng);
+    const userLatitude = toStrictFiniteNumber(user.latitude);
+    const userLongitude = toStrictFiniteNumber(user.longitude);
 
     if (user.accountStatus === "suspended") {
       throw new ApiError(
@@ -404,7 +571,12 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
         "This restaurant is not accepting orders."
       );
     }
-    if (!Number.isFinite(configuredFee) || configuredFee < 0 || !validArea) {
+    if (
+      !Number.isFinite(configuredFee) ||
+      configuredFee < 0 ||
+      configuredFee > MAX_DELIVERY_FEE ||
+      !validArea
+    ) {
       throw new ApiError(
         412,
         "functions/failed-precondition",
@@ -412,7 +584,8 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
       );
     }
     if (
-      !user.firstName ||
+      typeof user.firstName !== "string" ||
+      !user.firstName.trim() ||
       !validCoordinate(userLatitude, -90, 90) ||
       !validCoordinate(userLongitude, -180, 180) ||
       !validCoordinate(restaurantLatitude, -90, 90) ||
@@ -449,7 +622,7 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
       }
       const dish = dishSnapshot.data();
       const quantity = normalizedItems.get(dishSnapshot.id);
-      const price = Number(dish.price);
+      const price = toStrictFiniteNumber(dish.price);
       if (dish.isActive === false) {
         throw new ApiError(
           412,
@@ -460,7 +633,8 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
       if (
         dish.restaurantId !== restaurantId ||
         !Number.isFinite(price) ||
-        price <= 0
+        price <= 0 ||
+        price > MAX_DISH_PRICE
       ) {
         throw new ApiError(
           412,
@@ -475,9 +649,9 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
         userId: authCtx.uid,
         restaurantId,
         quantity,
-        dishName: dish.name || "Dish",
+        dishName: typeof dish.name === "string" && dish.name.trim() ? dish.name.trim() : "Dish",
         unitPrice: roundCurrency(price),
-        image: dish.image || "",
+        image: typeof dish.image === "string" ? dish.image : "",
       });
     });
 
@@ -485,19 +659,19 @@ async function handleCreateOrder(authCtx, data, { adminAuth, db }) {
     const total = roundCurrency(subtotal + configuredFee);
 
     transaction.set(orderRef, {
-      restaurantName: restaurant.name || "",
+      restaurantName: typeof restaurant.name === "string" ? restaurant.name : "",
       restaurantId,
-      restaurantAddress: restaurant.address || "",
-      restaurantImage: restaurant.image || "",
+      restaurantAddress: typeof restaurant.address === "string" ? restaurant.address : "",
+      restaurantImage: typeof restaurant.image === "string" ? restaurant.image : "",
       restaurantLatitude,
       restaurantLongitude,
       userId: authCtx.uid,
-      userFirstName: user.firstName,
-      userLastName: user.lastName || "",
+      userFirstName: user.firstName.trim(),
+      userLastName: typeof user.lastName === "string" ? user.lastName : "",
       userLatitude,
       userLongitude,
-      userAddress: user.address || "",
-      userPhoneNumber: user.phoneNumber || "",
+      userAddress: typeof user.address === "string" ? user.address : "",
+      userPhoneNumber: typeof user.phoneNumber === "string" ? user.phoneNumber : "",
       status: "PENDING",
       subtotal,
       deliveryFee: configuredFee,
@@ -596,7 +770,7 @@ async function handleSubmitDriverApplication(authCtx, data, { adminAuth, db }) {
 
     const application = {
       uid: authCtx.uid,
-      email: email.trim().toLowerCase(),
+      email: normalizeEmail(email),
       fullName,
       phoneNumber,
       serviceArea,
@@ -622,9 +796,8 @@ async function handleSubmitDriverApplication(authCtx, data, { adminAuth, db }) {
 
 async function handleReviewDriverApplication(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const uid = requiredText(data?.uid, "Applicant ID", 128);
+  const uid = requiredDocId(data?.uid, "Applicant ID", 128);
   const decision = data?.decision;
-  const reason = typeof data?.reason === "string" ? data.reason.trim() : "";
 
   if (!["approved", "rejected"].includes(decision)) {
     throw new ApiError(
@@ -633,13 +806,10 @@ async function handleReviewDriverApplication(authCtx, data, { adminAuth, db }) {
       "Review decision is invalid."
     );
   }
-  if (decision === "rejected" && (!reason || reason.length > 500)) {
-    throw new ApiError(
-      400,
-      "functions/invalid-argument",
-      "Provide a rejection reason of at most 500 characters."
-    );
-  }
+  const reason =
+    decision === "rejected"
+      ? requiredText(data?.reason, "Rejection reason", 500)
+      : "";
 
   if (decision === "approved") {
     const applicantAccount = await getAuthUserOrThrow(
@@ -716,14 +886,14 @@ async function handleReviewDriverApplication(authCtx, data, { adminAuth, db }) {
 
     transaction.update(applicationRef, {
       status: decision,
-      reviewReason: decision === "rejected" ? reason : "",
+      reviewReason: reason,
       reviewedAt: FieldValue.serverTimestamp(),
       reviewedBy: authCtx.uid,
     });
     transaction.set(
       auditRef,
       auditRecord(authCtx, `driver_application_${decision}`, uid, {
-        reason: decision === "rejected" ? reason : "",
+        reason,
       })
     );
   });
@@ -733,7 +903,7 @@ async function handleReviewDriverApplication(authCtx, data, { adminAuth, db }) {
 
 async function handleSetDriverStatus(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const uid = requiredText(data?.uid, "Driver ID", 128);
+  const uid = requiredDocId(data?.uid, "Driver ID", 128);
   const status = data?.status;
   if (!["active", "suspended"].includes(status)) {
     throw new ApiError(
@@ -771,7 +941,7 @@ async function handleSetRestaurantManagerStatus(
   { adminAuth, db }
 ) {
   await requireAdmin(authCtx, adminAuth);
-  const uid = requiredText(data?.uid, "Manager ID", 128);
+  const uid = requiredDocId(data?.uid, "Manager ID", 128);
   const status = data?.status;
   if (!["active", "suspended"].includes(status)) {
     throw new ApiError(
@@ -808,7 +978,7 @@ async function handleSetRestaurantManagerStatus(
 
 async function handleSetCustomerStatus(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const uid = requiredText(data?.uid, "Customer ID", 128);
+  const uid = requiredDocId(data?.uid, "Customer ID", 128);
   const enabled = data?.enabled;
   if (typeof enabled !== "boolean" || uid === authCtx.uid) {
     throw new ApiError(
@@ -873,8 +1043,8 @@ async function handleUpsertRestaurant(authCtx, data, { adminAuth, db }) {
   const address = requiredText(payload.address, "Restaurant address", 240);
   const genre = requiredText(payload.genre, "Restaurant category", 80);
   const image = validateOptionalImageUrl(payload.image);
-  const latitude = Number(payload.lat);
-  const longitude = Number(payload.lng);
+  const latitude = toStrictFiniteNumber(payload.lat);
+  const longitude = toStrictFiniteNumber(payload.lng);
   const isActive = payload.isActive === undefined ? true : payload.isActive;
 
   if (
@@ -891,7 +1061,7 @@ async function handleUpsertRestaurant(authCtx, data, { adminAuth, db }) {
 
   const id =
     typeof payload.id === "string" && payload.id.trim()
-      ? requiredText(payload.id, "Restaurant ID", 128)
+      ? requiredDocId(payload.id, "Restaurant ID", 128)
       : db.collection("restaurants").doc().id;
   const restaurantRef = db.collection("restaurants").doc(id);
   const auditRef = db.collection("adminAuditLogs").doc();
@@ -927,8 +1097,8 @@ async function handleUpsertRestaurant(authCtx, data, { adminAuth, db }) {
 
 async function handleAssignRestaurantManager(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const email = requiredText(data?.email, "Manager email", 254).toLowerCase();
-  const restaurantId = requiredText(data?.restaurantId, "Restaurant ID", 128);
+  const email = requiredEmail(data?.email, "Manager email");
+  const restaurantId = requiredDocId(data?.restaurantId, "Restaurant ID", 128);
 
   let account;
   try {
@@ -1007,7 +1177,7 @@ async function handleAssignRestaurantManager(authCtx, data, { adminAuth, db }) {
 
 async function handleCancelOrder(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const orderId = requiredText(data?.orderId, "Order ID", 128);
+  const orderId = requiredDocId(data?.orderId, "Order ID", 128);
   const reason = requiredText(data?.reason, "Cancellation reason", 500);
   const orderRef = db.collection("orders").doc(orderId);
   const auditRef = db.collection("adminAuditLogs").doc();
@@ -1042,15 +1212,14 @@ async function handleCancelOrder(authCtx, data, { adminAuth, db }) {
 
 async function handleUpdatePlatformSettings(authCtx, data, { adminAuth, db }) {
   await requireAdmin(authCtx, adminAuth);
-  const deliveryFee = roundCurrency(Number(data?.deliveryFee));
-  const serviceableArea = data?.serviceableArea;
-  const vertexCount = getServiceAreaVertexCount(serviceableArea);
+  const deliveryFee = roundCurrency(toStrictFiniteNumber(data?.deliveryFee));
+  const sanitizedArea = sanitizeServiceableArea(data?.serviceableArea);
 
   if (
     !Number.isFinite(deliveryFee) ||
     deliveryFee < 0 ||
-    deliveryFee > 100000 ||
-    !vertexCount
+    deliveryFee > MAX_DELIVERY_FEE ||
+    !sanitizedArea
   ) {
     throw new ApiError(
       400,
@@ -1059,6 +1228,7 @@ async function handleUpdatePlatformSettings(authCtx, data, { adminAuth, db }) {
     );
   }
 
+  const { normalizedArea, vertexCount } = sanitizedArea;
   const settingsRef = db.collection("platformSettings").doc("delivery");
   const auditRef = db.collection("adminAuditLogs").doc();
 
@@ -1067,7 +1237,7 @@ async function handleUpdatePlatformSettings(authCtx, data, { adminAuth, db }) {
       settingsRef,
       {
         deliveryFee,
-        serviceableArea,
+        serviceableArea: normalizedArea,
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: authCtx.uid,
       },
@@ -1101,13 +1271,20 @@ const ACTION_HANDLERS = {
 };
 
 export default async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const allowedOrigin = getAllowedOrigin(req);
+  if (allowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
 
   if (req.method === "OPTIONS") {
     return res.status(204).end();
   }
+
   if (req.method !== "POST") {
     return res.status(405).json({
       error: {
@@ -1120,17 +1297,47 @@ export default async function handler(req, res) {
   try {
     const deps = getFirebaseAdmin();
     const authCtx = await requireSignedIn(req, deps.adminAuth);
-    const { action, data } = req.body || {};
-    const actionHandler = ACTION_HANDLERS[action];
 
-    if (typeof actionHandler !== "function") {
+    let body = req.body;
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        throw new ApiError(
+          400,
+          "functions/invalid-argument",
+          "Invalid JSON request body."
+        );
+      }
+    }
+    if (!isPlainObject(body)) {
+      throw new ApiError(
+        400,
+        "functions/invalid-argument",
+        "Request body is invalid."
+      );
+    }
+
+    const { action, data } = body;
+    if (
+      typeof action !== "string" ||
+      !Object.prototype.hasOwnProperty.call(ACTION_HANDLERS, action)
+    ) {
       throw new ApiError(
         400,
         "functions/invalid-argument",
         "Unknown server action."
       );
     }
+    if (data !== undefined && !isPlainObject(data)) {
+      throw new ApiError(
+        400,
+        "functions/invalid-argument",
+        "Request data is invalid."
+      );
+    }
 
+    const actionHandler = ACTION_HANDLERS[action];
     const result = await actionHandler(authCtx, data, deps);
     return res.status(200).json({ data: result });
   } catch (error) {

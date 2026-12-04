@@ -12,8 +12,12 @@ import {
   View,
 } from "react-native";
 import { createUserWithEmailAndPassword } from "firebase/auth";
-import { httpsCallable } from "firebase/functions";
-import { auth, functions } from "../../firebase/firebase";
+import { auth } from "../../firebase/firebase";
+
+const WASAL_API_URL =
+  process.env.EXPO_PUBLIC_API_URL ||
+  "https://wasal-dashboard-omega.vercel.app/api/wasal";
+const REQUEST_TIMEOUT_MS = 20000;
 
 const vehicleOptions = [
   { value: "motorcycle", label: "Motorcycle" },
@@ -33,6 +37,45 @@ const isValidPhone = (phone) => {
     digits.length <= 15
   );
 };
+
+async function callWasalApi(currentUser, action, data) {
+  const sendRequest = async (forceRefresh) => {
+    const token = await currentUser.getIdToken(forceRefresh);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(WASAL_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action, data }),
+        signal: controller.signal,
+      });
+      const payload = await response.json().catch(() => ({}));
+      return { response, payload };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  let { response, payload } = await sendRequest(false);
+  if (response.status === 401) {
+    ({ response, payload } = await sendRequest(true));
+  }
+
+  if (!response.ok) {
+    const apiError = new Error(
+      payload?.error?.message || "Could not submit your application. Please try again."
+    );
+    apiError.code = payload?.error?.code || "functions/internal";
+    throw apiError;
+  }
+
+  return payload?.data || {};
+}
 
 const DriverApplicationScreen = ({
   user,
@@ -54,6 +97,7 @@ const DriverApplicationScreen = ({
   const [error, setError] = useState(draft?.submitError || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isMountedRef = useRef(true);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -101,7 +145,7 @@ const DriverApplicationScreen = ({
   };
 
   const submitApplication = async () => {
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting) return;
 
     const fullName = values.fullName.trim();
     const email = values.email.trim();
@@ -157,15 +201,27 @@ const DriverApplicationScreen = ({
       onDraftChange(draftPayload);
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError("");
     try {
-      if (!user) {
-        await createUserWithEmailAndPassword(auth, email, values.password);
+      let activeUser = user || auth.currentUser;
+      if (!activeUser) {
+        const credential = await createUserWithEmailAndPassword(
+          auth,
+          email,
+          values.password
+        );
+        activeUser = credential?.user || auth.currentUser;
       }
 
-      const submit = httpsCallable(functions, "submitDriverApplication");
-      await submit({
+      if (!activeUser) {
+        const authError = new Error("Sign in and submit the application again.");
+        authError.code = "functions/unauthenticated";
+        throw authError;
+      }
+
+      await callWasalApi(activeUser, "submitDriverApplication", {
         fullName,
         phoneNumber,
         serviceArea,
@@ -179,25 +235,28 @@ const DriverApplicationScreen = ({
     } catch (submitError) {
       console.error("Driver application submission failed:", submitError);
       let friendlyError = "Could not submit your application. Please try again.";
-      if (submitError.code === "auth/email-already-in-use") {
+      if (submitError?.name === "AbortError") {
+        friendlyError = "The request timed out. Check your internet and try again.";
+      } else if (submitError?.code === "auth/email-already-in-use") {
         friendlyError = "An account already uses this email. Sign in to continue.";
-      } else if (submitError.code === "auth/invalid-email") {
+      } else if (submitError?.code === "auth/invalid-email") {
         friendlyError = "Enter a valid email address.";
-      } else if (submitError.code === "auth/weak-password") {
+      } else if (submitError?.code === "auth/weak-password") {
         friendlyError = "Your password must be at least 6 characters.";
-      } else if (submitError.code === "auth/too-many-requests") {
+      } else if (submitError?.code === "auth/too-many-requests") {
         friendlyError = "Too many attempts. Please wait and try again.";
-      } else if (submitError.code === "functions/unauthenticated") {
+      } else if (submitError?.code === "functions/unauthenticated") {
         friendlyError =
           "Your session expired. Sign in and submit the application again.";
       } else if (
-        submitError.code === "functions/failed-precondition" ||
-        submitError.code === "functions/invalid-argument"
+        submitError?.code === "functions/failed-precondition" ||
+        submitError?.code === "functions/invalid-argument"
       ) {
         friendlyError = submitError.message;
       } else if (
-        submitError.code === "functions/unavailable" ||
-        submitError.code === "auth/network-request-failed"
+        submitError?.code === "functions/unavailable" ||
+        submitError?.code === "auth/network-request-failed" ||
+        submitError?.name === "TypeError"
       ) {
         friendlyError = "Could not reach Wasal. Check your internet and try again.";
       }
@@ -209,6 +268,7 @@ const DriverApplicationScreen = ({
         setError(friendlyError);
       }
     } finally {
+      submittingRef.current = false;
       if (isMountedRef.current) {
         setIsSubmitting(false);
       }

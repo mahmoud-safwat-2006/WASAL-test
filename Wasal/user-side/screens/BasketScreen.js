@@ -20,18 +20,24 @@ import {
   selectBasketTotal,
 } from "../features/basketSlice";
 import { UserAuth } from "../contexts/AuthContext";
-import { db, functions } from "../firebase";
-import { httpsCallable } from "firebase/functions";
+import { auth, db } from "../firebase";
 import { collection, doc } from "firebase/firestore";
 import { loadDeliverySettings } from "../deliverySettings";
 
 const FALLBACK_LOGO = require("../assets/logo.png");
 const MAX_DISH_TYPES = 30;
 const MAX_QUANTITY_PER_DISH = 50;
+const WASAL_API_URL =
+  process.env.EXPO_PUBLIC_API_URL ||
+  "https://wasal-dashboard-omega.vercel.app/api/wasal";
+const REQUEST_TIMEOUT_MS = 20000;
 
 function getSafeImageSource(primaryUrl, fallbackUrl) {
   for (const candidate of [primaryUrl, fallbackUrl]) {
-    if (typeof candidate === "string" && /^https?:\/\//i.test(candidate.trim())) {
+    if (
+      typeof candidate === "string" &&
+      /^https?:\/\//i.test(candidate.trim())
+    ) {
       return { uri: candidate.trim() };
     }
   }
@@ -40,6 +46,45 @@ function getSafeImageSource(primaryUrl, fallbackUrl) {
 
 function isValidNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+async function callWasalApi(currentUser, action, data) {
+  const sendRequest = async (forceRefresh) => {
+    const token = await currentUser.getIdToken(forceRefresh);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(WASAL_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action, data }),
+        signal: controller.signal,
+      });
+      const payload = await response.json().catch(() => ({}));
+      return { response, payload };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  let { response, payload } = await sendRequest(false);
+  if (response.status === 401) {
+    ({ response, payload } = await sendRequest(true));
+  }
+
+  if (!response.ok) {
+    const apiError = new Error(
+      payload?.error?.message || "Please check your connection and try again."
+    );
+    apiError.code = payload?.error?.code || "functions/internal";
+    throw apiError;
+  }
+
+  return payload?.data || {};
 }
 
 const BasketScreen = () => {
@@ -54,6 +99,7 @@ const BasketScreen = () => {
   const { user, dbUser } = UserAuth();
   const orderRequestId = useRef(null);
   const isMountedRef = useRef(true);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -116,7 +162,7 @@ const BasketScreen = () => {
   const maxDelivery = restaurant?.maxDeliveryTime || 45;
 
   const createOrder = async () => {
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting) return;
     if (!deliverySettingsLoaded) {
       Alert.alert(
         "Delivery settings unavailable",
@@ -125,10 +171,11 @@ const BasketScreen = () => {
       return;
     }
 
+    const activeUser = auth.currentUser || user;
     if (
       groupedEntries.length === 0 ||
       safeBasketTotal <= 0 ||
-      !user?.uid ||
+      !activeUser?.uid ||
       !restaurant?.id ||
       !dbUser?.firstName ||
       !isValidNumber(dbUser.latitude) ||
@@ -160,13 +207,14 @@ const BasketScreen = () => {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       if (!orderRequestId.current) {
         orderRequestId.current = doc(collection(db, "orders")).id;
       }
-      const createOrderOnServer = httpsCallable(functions, "createOrder");
-      const { data } = await createOrderOnServer({
+
+      const data = await callWasalApi(activeUser, "createOrder", {
         orderId: orderRequestId.current,
         restaurantId: restaurant.id,
         items: groupedEntries.map(([dishId, dishItems]) => ({
@@ -174,6 +222,7 @@ const BasketScreen = () => {
           quantity: dishItems.length,
         })),
       });
+
       const createdOrderId = data?.orderId || orderRequestId.current;
       orderRequestId.current = null;
       dispatch(clearBasket());
@@ -184,19 +233,24 @@ const BasketScreen = () => {
       }
     } catch (error) {
       console.error("Failed to place order:", error);
-      const message =
-        error.code === "functions/failed-precondition" ||
-        error.code === "functions/permission-denied" ||
-        error.code === "functions/invalid-argument" ||
-        error.code === "functions/not-found"
-          ? error.message
-          : error.code === "functions/unauthenticated"
-            ? "Your session expired. Sign in again and retry."
-            : "Please check your connection and try again.";
+      let message = "Please check your connection and try again.";
+      if (error?.name === "AbortError") {
+        message = "The request timed out. Please try again.";
+      } else if (
+        error?.code === "functions/failed-precondition" ||
+        error?.code === "functions/permission-denied" ||
+        error?.code === "functions/invalid-argument" ||
+        error?.code === "functions/not-found"
+      ) {
+        message = error.message;
+      } else if (error?.code === "functions/unauthenticated") {
+        message = "Your session expired. Sign in again and retry.";
+      }
       if (isMountedRef.current) {
         Alert.alert("Order failed", message);
       }
     } finally {
+      submittingRef.current = false;
       if (isMountedRef.current) {
         setIsSubmitting(false);
       }

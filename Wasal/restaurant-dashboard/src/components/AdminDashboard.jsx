@@ -9,8 +9,7 @@ import {
   query,
   where,
 } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
-import { db, functions } from "../firebase/firebase";
+import { auth, db } from "../firebase/firebase";
 
 const sections = [
   { id: "drivers", label: "Drivers" },
@@ -55,9 +54,6 @@ const RESTAURANT_FIELDS = [
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const callAdminFunction = async (name, data) =>
-  httpsCallable(functions, name)(data);
-
 const dateLabel = (timestamp) => {
   if (!timestamp?.toDate) return "—";
   return timestamp.toDate().toLocaleString();
@@ -71,14 +67,23 @@ const formatOrderTotal = (value) => {
 function isValidHttpUrl(value) {
   try {
     const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      !parsed.username &&
+      !parsed.password
+    );
   } catch {
     return false;
   }
 }
 
 function isValidCoordinate(value, min, max) {
-  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= min &&
+    value <= max
+  );
 }
 
 function isValidServiceableArea(area) {
@@ -127,6 +132,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
 
   const requestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -145,6 +151,43 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [reasonModal]);
+
+  const callAdminFunction = useCallback(
+    async (action, data) => {
+      const currentUser = auth.currentUser || adminUser;
+      if (!currentUser) {
+        throw new Error("Sign in again to continue.");
+      }
+
+      const sendRequest = async (forceRefresh) => {
+        const token = await currentUser.getIdToken(forceRefresh);
+        const response = await fetch("/api/wasal", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ action, data: data || {} }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        return { response, payload };
+      };
+
+      let { response, payload } = await sendRequest(false);
+      if (response.status === 401) {
+        ({ response, payload } = await sendRequest(true));
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          payload?.error?.message || "The action could not be completed."
+        );
+      }
+
+      return payload?.data;
+    },
+    [adminUser]
+  );
 
   const loadSection = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -284,7 +327,8 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   }, [loadSection]);
 
   const runAction = async (id, action, successMessage) => {
-    if (busyId) return false;
+    if (busyRef.current || busyId) return false;
+    busyRef.current = true;
     setBusyId(id);
     setError("");
     setMessage("");
@@ -301,6 +345,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       setError(actionError.message || "The action could not be completed.");
       return false;
     } finally {
+      busyRef.current = false;
       if (isMountedRef.current) {
         setBusyId("");
       }
@@ -308,7 +353,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   };
 
   const openReasonPrompt = (config) => {
-    if (busyId) return;
+    if (busyRef.current || busyId) return;
     setReasonText("");
     setReasonError("");
     setReasonModal(config);
@@ -411,7 +456,9 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       !isValidCoordinate(lat, -90, 90) ||
       !isValidCoordinate(lng, -180, 180)
     ) {
-      setError("Latitude must be between -90 and 90, and longitude between -180 and 180.");
+      setError(
+        "Latitude must be between -90 and 90, and longitude between -180 and 180."
+      );
       return;
     }
     if (trimmedImage && !isValidHttpUrl(trimmedImage)) {
@@ -491,7 +538,12 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     event.preventDefault();
     const rawFee = String(settings.deliveryFee ?? "").trim();
     const numericFee = Number(rawFee);
-    if (!rawFee || !Number.isFinite(numericFee) || numericFee < 0 || numericFee > 100000) {
+    if (
+      !rawFee ||
+      !Number.isFinite(numericFee) ||
+      numericFee < 0 ||
+      numericFee > 100000
+    ) {
       setError("Delivery fee must be between 0 and 100000.");
       return;
     }
