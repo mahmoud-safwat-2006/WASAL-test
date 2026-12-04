@@ -2,11 +2,11 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import {
   View,
   Text,
-  FlatList,
   useWindowDimensions,
   Pressable,
+  Alert,
 } from "react-native";
-import BottomSheet from "@gorhom/bottom-sheet";
+import BottomSheet, { BottomSheetFlatList } from "@gorhom/bottom-sheet";
 import OrderItem from "../../components/OrderItem";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Entypo } from "@expo/vector-icons";
@@ -23,13 +23,18 @@ import {
 } from "firebase/firestore";
 
 const ACTIVE_DRIVER_STATUSES = ["DRIVERACCEPTED", "DRIVERPICKEDUP"];
+const DEFAULT_MAP_CENTER = [31.2357, 30.0444];
 
 function hasValidRestaurantCoords(order) {
   return (
     typeof order?.restaurantLatitude === "number" &&
     Number.isFinite(order.restaurantLatitude) &&
+    order.restaurantLatitude >= -90 &&
+    order.restaurantLatitude <= 90 &&
     typeof order?.restaurantLongitude === "number" &&
-    Number.isFinite(order.restaurantLongitude)
+    Number.isFinite(order.restaurantLongitude) &&
+    order.restaurantLongitude >= -180 &&
+    order.restaurantLongitude <= 180
   );
 }
 
@@ -39,6 +44,15 @@ const OrdersScreen = ({ onSignOut }) => {
   const [ordersError, setOrdersError] = useState("");
   const [locationError, setLocationError] = useState("");
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let isCancelled = false;
@@ -47,7 +61,9 @@ const OrdersScreen = ({ onSignOut }) => {
         if (isCancelled) return;
         if (status !== "granted") {
           setHasLocationPermission(false);
-          setLocationError("Allow location access to show your position on the map.");
+          setLocationError(
+            "Allow location access to show your position on the map."
+          );
         } else {
           setHasLocationPermission(true);
           setLocationError("");
@@ -93,7 +109,9 @@ const OrdersScreen = ({ onSignOut }) => {
       (error) => {
         if (!isMounted) return;
         console.error("Failed to load available orders:", error);
-        setOrdersError("Could not load orders. Check your connection and permissions.");
+        setOrdersError(
+          "Could not load orders. Check your connection and permissions."
+        );
       }
     );
 
@@ -133,6 +151,23 @@ const OrdersScreen = ({ onSignOut }) => {
     };
   }, []);
 
+  const handleSignOut = async () => {
+    if (isSigningOut || !onSignOut) return;
+    setIsSigningOut(true);
+    try {
+      await onSignOut();
+    } catch (error) {
+      console.error("Driver sign-out failed:", error);
+      if (isMountedRef.current) {
+        Alert.alert("Sign Out Failed", "Could not sign out. Please try again.");
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSigningOut(false);
+      }
+    }
+  };
+
   const bottomSheetRef = useRef(null);
   const { width, height } = useWindowDimensions();
   const snapPoints = useMemo(() => ["12%", "90%"], []);
@@ -153,7 +188,7 @@ const OrdersScreen = ({ onSignOut }) => {
       >
         <MapLibreGL.Camera
           defaultSettings={{
-            centerCoordinate: [94.9, 27.47],
+            centerCoordinate: DEFAULT_MAP_CENTER,
             zoomLevel: 11,
           }}
           followUserLocation={hasLocationPermission}
@@ -179,19 +214,24 @@ const OrdersScreen = ({ onSignOut }) => {
 
       <Pressable
         accessibilityRole="button"
-        onPress={onSignOut}
+        disabled={isSigningOut}
+        onPress={handleSignOut}
         style={{
           position: "absolute",
           top: 56,
           right: 16,
+          zIndex: 10,
           paddingHorizontal: 16,
           paddingVertical: 10,
           borderRadius: 20,
           backgroundColor: "white",
           elevation: 4,
+          opacity: isSigningOut ? 0.65 : 1,
         }}
       >
-        <Text style={{ color: "#0b847c", fontWeight: "700" }}>Sign out</Text>
+        <Text style={{ color: "#0b847c", fontWeight: "700" }}>
+          {isSigningOut ? "Signing out..." : "Sign out"}
+        </Text>
       </Pressable>
 
       <BottomSheet ref={bottomSheetRef} snapPoints={snapPoints}>
@@ -221,7 +261,7 @@ const OrdersScreen = ({ onSignOut }) => {
           </Text>
         </View>
 
-        <FlatList
+        <BottomSheetFlatList
           data={availableOrders}
           keyExtractor={(item) => item.id}
           ListHeaderComponent={

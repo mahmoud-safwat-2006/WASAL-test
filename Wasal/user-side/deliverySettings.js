@@ -5,16 +5,15 @@ import { db } from "./firebase";
 export const DEFAULT_DELIVERY_SETTINGS = {
   deliveryFee: 40,
   serviceableArea: [
-    { latitude: 27.45806, longitude: 94.86509 },
-    { latitude: 27.43221, longitude: 94.87659 },
-    { latitude: 27.42663, longitude: 94.88422 },
-    { latitude: 27.42913, longitude: 94.89302 },
-    { latitude: 27.43654, longitude: 94.91953 },
-    { latitude: 27.46781, longitude: 94.95493 },
-    { latitude: 27.50657, longitude: 94.95214 },
-    { latitude: 27.50187, longitude: 94.93244 },
-    { latitude: 27.49088, longitude: 94.91515 },
-    { latitude: 27.46932, longitude: 94.87897 },
+    { latitude: 31.65, longitude: 25.0 },
+    { latitude: 31.7, longitude: 34.9 },
+    { latitude: 29.5, longitude: 35.0 },
+    { latitude: 27.8, longitude: 34.5 },
+    { latitude: 24.0, longitude: 35.6 },
+    { latitude: 22.0, longitude: 36.9 },
+    { latitude: 22.0, longitude: 25.0 },
+    { latitude: 25.0, longitude: 24.7 },
+    { latitude: 29.0, longitude: 24.7 },
   ],
 };
 
@@ -82,13 +81,16 @@ export async function loadDeliverySettings() {
   }
 
   const data = snapshot.data();
-  const deliveryFee = data.deliveryFee ?? DEFAULT_DELIVERY_SETTINGS.deliveryFee;
+  const rawFee = data.deliveryFee ?? DEFAULT_DELIVERY_SETTINGS.deliveryFee;
+  const deliveryFee =
+    typeof rawFee === "number" && Number.isFinite(rawFee)
+      ? Math.round(rawFee * 100) / 100
+      : NaN;
   const serviceableArea =
     data.serviceableArea ?? DEFAULT_DELIVERY_SETTINGS.serviceableArea;
   const polygons = getServiceAreaPolygons(serviceableArea);
 
   if (
-    typeof deliveryFee !== "number" ||
     !Number.isFinite(deliveryFee) ||
     deliveryFee < 0 ||
     deliveryFee > 100000 ||

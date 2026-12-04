@@ -22,6 +22,22 @@ const STATUS_MAP = {
   CANCELLED: { text: "Order cancelled", color: "text-red-500" },
 };
 
+function parseOrderDate(timestamp) {
+  if (!timestamp) return null;
+  if (typeof timestamp.toDate === "function") {
+    const date = timestamp.toDate();
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  if (timestamp instanceof Date) {
+    return Number.isNaN(timestamp.getTime()) ? null : timestamp;
+  }
+  if (typeof timestamp.seconds === "number") {
+    const date = new Date(timestamp.seconds * 1000);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  return null;
+}
+
 const Order = ({
   orderId,
   status,
@@ -39,12 +55,7 @@ const Order = ({
     color: "text-gray-500",
   };
 
-  const orderTimeStamp =
-    timestamp && typeof timestamp.toDate === "function"
-      ? timestamp.toDate()
-      : timestamp instanceof Date
-      ? timestamp
-      : null;
+  const orderTimeStamp = parseOrderDate(timestamp);
 
   const formattedDate = orderTimeStamp
     ? orderTimeStamp.toLocaleString("en-US", {
@@ -57,16 +68,21 @@ const Order = ({
       })
     : "Date unavailable";
 
-  const parsedTotal = Number(total);
-  const formattedTotal = Number.isFinite(parsedTotal)
-    ? parsedTotal.toFixed(2)
-    : "0.00";
+  const parsedTotal =
+    total === null || total === undefined || total === ""
+      ? NaN
+      : Number(total);
+  const formattedTotal =
+    Number.isFinite(parsedTotal) && parsedTotal >= 0
+      ? parsedTotal.toFixed(2)
+      : "0.00";
 
   useEffect(() => {
     let isCancelled = false;
 
     if (!orderId) {
       setDishes([]);
+      setDishesError("");
       setLoadingDishes(false);
       return () => {
         isCancelled = true;
@@ -135,6 +151,10 @@ const Order = ({
               </Text>
             ) : dishesError ? (
               <Text className="text-sm text-red-500 mt-3">{dishesError}</Text>
+            ) : dishes.length === 0 ? (
+              <Text className="text-sm text-gray-400 mt-3">
+                No items found for this order.
+              </Text>
             ) : (
               dishes.map((dish, index) => (
                 <DishInfo
@@ -153,7 +173,7 @@ const Order = ({
               Order Total:
             </Text>
             <Text className="font-semibold text-lg pt-1 text-gray-700">
-              Rs. {formattedTotal}
+              EGP {formattedTotal}
             </Text>
           </View>
 

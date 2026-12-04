@@ -167,16 +167,48 @@ function AuthenticatedApp({ Component, pageProps }) {
     });
 
     try {
-      const tokenResult = await user.getIdTokenResult(true);
+      let tokenResult = await user.getIdTokenResult(true);
       if (requestId !== authRequestIdRef.current) return;
 
-      const companyAdminEmail = tokenResult.claims.companyAdminEmail;
-      if (
+      let companyAdminEmail = tokenResult.claims.companyAdminEmail;
+      let isCompanyAdmin =
         tokenResult.claims.companyAdmin === true &&
         typeof companyAdminEmail === "string" &&
         companyAdminEmail.trim().toLowerCase() ===
-          user.email?.trim().toLowerCase()
-      ) {
+          user.email?.trim().toLowerCase();
+
+      if (!isCompanyAdmin) {
+        try {
+          const syncResponse = await fetch("/api/wasal", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${tokenResult.token}`,
+            },
+            body: JSON.stringify({
+              action: "syncCompanyAdminAccess",
+              data: {},
+            }),
+          });
+          if (syncResponse.ok) {
+            const syncPayload = await syncResponse.json().catch(() => ({}));
+            if (syncPayload?.data?.isAdmin) {
+              tokenResult = await user.getIdTokenResult(true);
+              if (requestId !== authRequestIdRef.current) return;
+              companyAdminEmail = tokenResult.claims.companyAdminEmail;
+              isCompanyAdmin =
+                tokenResult.claims.companyAdmin === true &&
+                typeof companyAdminEmail === "string" &&
+                companyAdminEmail.trim().toLowerCase() ===
+                  user.email?.trim().toLowerCase();
+            }
+          }
+        } catch (syncError) {
+          console.error("Admin claim sync failed:", syncError);
+        }
+      }
+
+      if (isCompanyAdmin) {
         setSession({
           loading: false,
           user,

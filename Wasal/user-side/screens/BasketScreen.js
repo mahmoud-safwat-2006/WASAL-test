@@ -38,6 +38,10 @@ function getSafeImageSource(primaryUrl, fallbackUrl) {
   return FALLBACK_LOGO;
 }
 
+function isValidNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
 const BasketScreen = () => {
   const navigation = useNavigation();
   const basketTotal = useSelector(selectBasketTotal);
@@ -67,7 +71,10 @@ const BasketScreen = () => {
     loadDeliverySettings()
       .then((settings) => {
         if (active) {
-          setDeliveryFeeAmount(settings.deliveryFee);
+          const fee = Number(settings?.deliveryFee);
+          setDeliveryFeeAmount(
+            Number.isFinite(fee) && fee >= 0 ? Math.round(fee * 100) / 100 : 40
+          );
           setDeliverySettingsLoaded(true);
         }
       })
@@ -85,18 +92,26 @@ const BasketScreen = () => {
     };
   }, []);
 
+  const safeItems = Array.isArray(items) ? items : [];
+
   const groupItemsInBucket = useMemo(
     () =>
-      items.reduce((results, item) => {
+      safeItems.reduce((results, item) => {
         if (!item?.id) return results;
         (results[item.id] = results[item.id] || []).push(item);
         return results;
       }, {}),
-    [items]
+    [safeItems]
   );
 
-  const deliveryFee = items.length > 0 ? deliveryFeeAmount : 0;
-  const orderTotal = Math.round((basketTotal + deliveryFee) * 100) / 100;
+  const groupedEntries = Object.entries(groupItemsInBucket);
+  const parsedBasketTotal = Number(basketTotal);
+  const safeBasketTotal =
+    Number.isFinite(parsedBasketTotal) && parsedBasketTotal >= 0
+      ? parsedBasketTotal
+      : 0;
+  const deliveryFee = safeItems.length > 0 ? deliveryFeeAmount : 0;
+  const orderTotal = Math.round((safeBasketTotal + deliveryFee) * 100) / 100;
   const minDelivery = restaurant?.minDeliveryTime || 30;
   const maxDelivery = restaurant?.maxDeliveryTime || 45;
 
@@ -110,16 +125,14 @@ const BasketScreen = () => {
       return;
     }
 
-    const groupedEntries = Object.entries(groupItemsInBucket);
     if (
       groupedEntries.length === 0 ||
-      !Number.isFinite(basketTotal) ||
-      basketTotal <= 0 ||
+      safeBasketTotal <= 0 ||
       !user?.uid ||
       !restaurant?.id ||
       !dbUser?.firstName ||
-      dbUser.latitude == null ||
-      dbUser.longitude == null
+      !isValidNumber(dbUser.latitude) ||
+      !isValidNumber(dbUser.longitude)
     ) {
       Alert.alert(
         "Unable to place order",
@@ -161,10 +174,13 @@ const BasketScreen = () => {
           quantity: dishItems.length,
         })),
       });
+      const createdOrderId = data?.orderId || orderRequestId.current;
       orderRequestId.current = null;
       dispatch(clearBasket());
       if (isMountedRef.current) {
-        navigation.navigate("PreparingOrderScreen", { orderId: data.orderId });
+        navigation.navigate("PreparingOrderScreen", {
+          orderId: createdOrderId,
+        });
       }
     } catch (error) {
       console.error("Failed to place order:", error);
@@ -201,7 +217,7 @@ const BasketScreen = () => {
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="Close basket"
-            onPress={navigation.goBack}
+            onPress={() => navigation.goBack()}
             className="rounded-full bg-gray-100 absolute top-3 right-5 z-10"
           >
             <XCircleIcon color="#4ade80" height={50} width={50} />
@@ -221,38 +237,50 @@ const BasketScreen = () => {
         </View>
 
         <ScrollView className="divide-y divide-gray-200">
-          {Object.entries(groupItemsInBucket).map(([key, groupedItems]) => (
-            <View
-              key={key}
-              className="flex-row items-center space-x-3 bg-white py-2 px-5 border-t border-gray-100"
-            >
-              <Text className="text-[#22c55e]">{groupedItems.length} x</Text>
-              <Image
-                source={getSafeImageSource(
-                  groupedItems[0]?.image,
-                  restaurant?.image
-                )}
-                className="h-12 w-12 rounded-full bg-gray-100"
-              />
-              <Text className="flex-1">{groupedItems[0]?.name}</Text>
-              <Text className="text-gray-600">
-                <Currency
-                  quantity={Number(groupedItems[0]?.price) || 0}
-                  currency="INR"
-                />
+          {groupedEntries.length === 0 ? (
+            <View className="bg-white py-8 px-5 items-center border-t border-b border-gray-100">
+              <Text className="text-gray-400 text-base">
+                Your basket is empty.
               </Text>
-              <TouchableOpacity
-                accessibilityRole="button"
-                disabled={isSubmitting}
-                onPress={() => dispatch(removeAllFromBasket({ id: key }))}
-                className="py-1 px-2"
-              >
-                <Text className="text-[#22c55e] text-xs font-semibold">
-                  Remove
-                </Text>
-              </TouchableOpacity>
             </View>
-          ))}
+          ) : (
+            groupedEntries.map(([key, groupedItems]) => {
+              const itemPrice = Number(groupedItems[0]?.price);
+              const safeItemPrice =
+                Number.isFinite(itemPrice) && itemPrice >= 0 ? itemPrice : 0;
+              return (
+                <View
+                  key={key}
+                  className="flex-row items-center space-x-3 bg-white py-2 px-5 border-t border-gray-100"
+                >
+                  <Text className="text-[#22c55e]">
+                    {groupedItems.length} x
+                  </Text>
+                  <Image
+                    source={getSafeImageSource(
+                      groupedItems[0]?.image,
+                      restaurant?.image
+                    )}
+                    className="h-12 w-12 rounded-full bg-gray-100"
+                  />
+                  <Text className="flex-1">{groupedItems[0]?.name}</Text>
+                  <Text className="text-gray-600">
+                    <Currency quantity={safeItemPrice} currency="EGP" />
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    disabled={isSubmitting}
+                    onPress={() => dispatch(removeAllFromBasket({ id: key }))}
+                    className="py-1 px-2"
+                  >
+                    <Text className="text-[#22c55e] text-xs font-semibold">
+                      Remove
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })
+          )}
         </ScrollView>
 
         <View className="flex-row items-center space-x-4 px-4 py-3 bg-white my-3 border border-gray-100">
@@ -269,27 +297,29 @@ const BasketScreen = () => {
           <View className="flex-row justify-between">
             <Text className="text-gray-400">SubTotal</Text>
             <Text className="text-gray-400">
-              <Currency quantity={basketTotal} currency="INR" />
+              <Currency quantity={safeBasketTotal} currency="EGP" />
             </Text>
           </View>
           <View className="flex-row justify-between">
             <Text className="text-gray-400">Delivery Fee</Text>
             <Text className="text-gray-400">
-              <Currency quantity={deliveryFee} currency="INR" />
+              <Currency quantity={deliveryFee} currency="EGP" />
             </Text>
           </View>
           <View className="flex-row justify-between">
             <Text>Order Total</Text>
             <Text className="font-extrabold">
-              <Currency quantity={orderTotal} currency="INR" />
+              <Currency quantity={orderTotal} currency="EGP" />
             </Text>
           </View>
           <TouchableOpacity
             accessibilityRole="button"
             onPress={createOrder}
-            disabled={isSubmitting || items.length === 0}
+            disabled={isSubmitting || groupedEntries.length === 0}
             className={`rounded-2xl p-3 border-l-4 border-b-4 border-green-600 ${
-              isSubmitting || items.length === 0 ? "bg-green-200" : "bg-green-300"
+              isSubmitting || groupedEntries.length === 0
+                ? "bg-green-200"
+                : "bg-green-300"
             }`}
           >
             <Text className="text-center text-gray-700 font-extrabold text-xl">

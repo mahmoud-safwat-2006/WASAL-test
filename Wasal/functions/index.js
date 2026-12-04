@@ -3,6 +3,11 @@ const { getAuth } = require("firebase-admin/auth");
 const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { hasCompanyAdminClaims } = require("./admin-access");
+const {
+  getServiceAreaPolygons,
+  getServiceAreaVertexCount,
+  isPointInServiceArea,
+} = require("./service-area");
 
 initializeApp();
 
@@ -10,19 +15,44 @@ const db = getFirestore();
 const defaultDeliverySettings = {
   deliveryFee: 40,
   serviceableArea: [
-    { latitude: 27.45806, longitude: 94.86509 },
-    { latitude: 27.43221, longitude: 94.87659 },
-    { latitude: 27.42663, longitude: 94.88422 },
-    { latitude: 27.42913, longitude: 94.89302 },
-    { latitude: 27.43654, longitude: 94.91953 },
-    { latitude: 27.46781, longitude: 94.95493 },
-    { latitude: 27.50657, longitude: 94.95214 },
-    { latitude: 27.50187, longitude: 94.93244 },
-    { latitude: 27.49088, longitude: 94.91515 },
-    { latitude: 27.46932, longitude: 94.87897 },
+    { latitude: 31.65, longitude: 25.0 },
+    { latitude: 31.7, longitude: 34.9 },
+    { latitude: 29.5, longitude: 35.0 },
+    { latitude: 27.8, longitude: 34.5 },
+    { latitude: 24.0, longitude: 35.6 },
+    { latitude: 22.0, longitude: 36.9 },
+    { latitude: 22.0, longitude: 25.0 },
+    { latitude: 25.0, longitude: 24.7 },
+    { latitude: 29.0, longitude: 24.7 },
   ],
 };
 const maxQuantityPerDish = 50;
+
+function roundCurrency(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function validateOptionalImageUrl(rawUrl, label = "Image URL") {
+  if (rawUrl === undefined || rawUrl === null) return "";
+  if (typeof rawUrl !== "string") {
+    throw new HttpsError("invalid-argument", `${label} is invalid.`);
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 2048) {
+    throw new HttpsError("invalid-argument", `${label} is too long.`);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new HttpsError("invalid-argument", `${label} must use http or https.`);
+    }
+    return trimmed;
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    throw new HttpsError("invalid-argument", `${label} is invalid.`);
+  }
+}
 
 function requireSignedIn(request) {
   if (!request.auth) {
@@ -56,36 +86,23 @@ async function requireAdmin(request) {
 }
 
 function requiredText(value, label, maxLength) {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.trim().length > maxLength
+  ) {
     throw new HttpsError("invalid-argument", `${label} is invalid.`);
   }
   return value.trim();
 }
 
 function validCoordinate(value, minimum, maximum) {
-  return typeof value === "number" && Number.isFinite(value)
-    && value >= minimum && value <= maximum;
-}
-
-function isPointInPolygon(point, polygon) {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const current = polygon[i];
-    const previous = polygon[j];
-    const crosses = (current.latitude > point.latitude) !==
-      (previous.latitude > point.latitude);
-    if (
-      crosses &&
-      point.longitude <
-        ((previous.longitude - current.longitude) *
-          (point.latitude - current.latitude)) /
-          (previous.latitude - current.latitude) +
-          current.longitude
-    ) {
-      inside = !inside;
-    }
-  }
-  return inside;
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= minimum &&
+    value <= maximum
+  );
 }
 
 function auditRecord(request, action, resourceId, details = {}) {
@@ -102,7 +119,16 @@ function auditRecord(request, action, resourceId, details = {}) {
 exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
   requireSignedIn(request);
 
-  const account = await getAuth().getUser(request.auth.uid);
+  let account;
+  try {
+    account = await getAuth().getUser(request.auth.uid);
+  } catch (error) {
+    if (error.code === "auth/user-not-found") {
+      throw new HttpsError("unauthenticated", "Sign in to continue.");
+    }
+    throw error;
+  }
+
   if (account.disabled) {
     throw new HttpsError("permission-denied", "This customer account is disabled.");
   }
@@ -112,7 +138,7 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
     typeof orderId !== "string" ||
     !/^[A-Za-z0-9]{20}$/.test(orderId) ||
     typeof restaurantId !== "string" ||
-    !restaurantId ||
+    !restaurantId.trim() ||
     !Array.isArray(items) ||
     items.length === 0 ||
     items.length > 30
@@ -120,12 +146,13 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
     throw new HttpsError("invalid-argument", "The order details are invalid.");
   }
 
+  const cleanRestaurantId = restaurantId.trim();
   const normalizedItems = new Map();
   for (const item of items) {
     if (
       !item ||
       typeof item.dishId !== "string" ||
-      !item.dishId ||
+      !item.dishId.trim() ||
       !Number.isInteger(item.quantity) ||
       item.quantity < 1 ||
       item.quantity > maxQuantityPerDish ||
@@ -138,11 +165,12 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
 
   const orderRef = db.collection("orders").doc(orderId);
   const userRef = db.collection("user").doc(request.auth.uid);
-  const restaurantRef = db.collection("restaurants").doc(restaurantId);
+  const restaurantRef = db.collection("restaurants").doc(cleanRestaurantId);
   const settingsRef = db.collection("platformSettings").doc("delivery");
   const dishRefs = [...normalizedItems.keys()].map((dishId) =>
     db.collection("dishes").doc(dishId)
   );
+
   await db.runTransaction(async (transaction) => {
     const [
       existingOrder,
@@ -150,14 +178,13 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
       restaurantSnapshot,
       settingsSnapshot,
       ...dishSnapshots
-    ] =
-      await Promise.all([
-        transaction.get(orderRef),
-        transaction.get(userRef),
-        transaction.get(restaurantRef),
-        transaction.get(settingsRef),
-        ...dishRefs.map((dishRef) => transaction.get(dishRef)),
-      ]);
+    ] = await Promise.all([
+      transaction.get(orderRef),
+      transaction.get(userRef),
+      transaction.get(restaurantRef),
+      transaction.get(settingsRef),
+      ...dishRefs.map((dishRef) => transaction.get(dishRef)),
+    ]);
 
     if (existingOrder.exists) {
       if (existingOrder.data().userId !== request.auth.uid) {
@@ -178,24 +205,18 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
     const savedSettings = settingsSnapshot.exists
       ? settingsSnapshot.data()
       : {};
-    const configuredArea = Array.isArray(
-      savedSettings.serviceableArea ?? defaultDeliverySettings.serviceableArea
-    )
-      ? savedSettings.serviceableArea ?? defaultDeliverySettings.serviceableArea
-      : defaultDeliverySettings.serviceableArea;
+    const configuredArea =
+      savedSettings.serviceableArea ?? defaultDeliverySettings.serviceableArea;
     const configuredFee = Number(
       savedSettings.deliveryFee ?? defaultDeliverySettings.deliveryFee
     );
-    const validArea =
-      configuredArea.length >= 3 &&
-      configuredArea.every(
-        (coordinate) =>
-          coordinate &&
-          validCoordinate(coordinate.latitude, -90, 90) &&
-          validCoordinate(coordinate.longitude, -180, 180)
-      );
+    const validPolygons = getServiceAreaPolygons(configuredArea);
+
     const restaurantLatitude = Number(restaurant.lat);
     const restaurantLongitude = Number(restaurant.lng);
+    const userLatitude = Number(user.latitude);
+    const userLongitude = Number(user.longitude);
+
     if (user.accountStatus === "suspended") {
       throw new HttpsError(
         "permission-denied",
@@ -208,7 +229,7 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
         "This restaurant is not accepting orders."
       );
     }
-    if (!Number.isFinite(configuredFee) || configuredFee < 0 || !validArea) {
+    if (!Number.isFinite(configuredFee) || configuredFee < 0 || !validPolygons) {
       throw new HttpsError(
         "failed-precondition",
         "Delivery settings are invalid. Contact support."
@@ -216,10 +237,10 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
     }
     if (
       !user.firstName ||
-      !Number.isFinite(Number(user.latitude)) ||
-      !Number.isFinite(Number(user.longitude)) ||
-      !Number.isFinite(restaurantLatitude) ||
-      !Number.isFinite(restaurantLongitude)
+      !validCoordinate(userLatitude, -90, 90) ||
+      !validCoordinate(userLongitude, -180, 180) ||
+      !validCoordinate(restaurantLatitude, -90, 90) ||
+      !validCoordinate(restaurantLongitude, -180, 180)
     ) {
       throw new HttpsError(
         "failed-precondition",
@@ -227,10 +248,10 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
       );
     }
     if (
-      !isPointInPolygon(
+      !isPointInServiceArea(
         {
-          latitude: Number(user.latitude),
-          longitude: Number(user.longitude),
+          latitude: userLatitude,
+          longitude: userLongitude,
         },
         configuredArea
       )
@@ -258,7 +279,7 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
         );
       }
       if (
-        dish.restaurantId !== restaurantId ||
+        dish.restaurantId !== cleanRestaurantId ||
         !Number.isFinite(price) ||
         price <= 0
       ) {
@@ -268,35 +289,41 @@ exports.createOrder = onCall({ region: "us-central1" }, async (request) => {
         );
       }
 
-      subtotal += price * quantity;
+      subtotal = roundCurrency(subtotal + price * quantity);
       orderDishes.push({
         dishId: dishSnapshot.id,
         orderId,
+        userId: request.auth.uid,
+        restaurantId: cleanRestaurantId,
         quantity,
         dishName: dish.name || "Dish",
-        unitPrice: price,
-        image: dish.image || "",
+        unitPrice: roundCurrency(price),
+        image: typeof dish.image === "string" ? dish.image.trim() : "",
       });
     });
 
+    const deliveryFee = roundCurrency(configuredFee);
+    const total = roundCurrency(subtotal + deliveryFee);
+
     transaction.set(orderRef, {
       restaurantName: restaurant.name || "",
-      restaurantId,
+      restaurantId: cleanRestaurantId,
       restaurantAddress: restaurant.address || "",
-      restaurantImage: restaurant.image || "",
+      restaurantImage:
+        typeof restaurant.image === "string" ? restaurant.image.trim() : "",
       restaurantLatitude,
       restaurantLongitude,
       userId: request.auth.uid,
       userFirstName: user.firstName,
       userLastName: user.lastName || "",
-      userLatitude: Number(user.latitude),
-      userLongitude: Number(user.longitude),
+      userLatitude,
+      userLongitude,
       userAddress: user.address || "",
       userPhoneNumber: user.phoneNumber || "",
       status: "PENDING",
       subtotal,
-      deliveryFee: configuredFee,
-      total: subtotal + configuredFee,
+      deliveryFee,
+      total,
       createdAt: FieldValue.serverTimestamp(),
     });
 
@@ -315,7 +342,17 @@ exports.submitDriverApplication = onCall(
   { region: "us-central1" },
   async (request) => {
     requireSignedIn(request);
-    const account = await getAuth().getUser(request.auth.uid);
+
+    let account;
+    try {
+      account = await getAuth().getUser(request.auth.uid);
+    } catch (error) {
+      if (error.code === "auth/user-not-found") {
+        throw new HttpsError("unauthenticated", "Sign in to continue.");
+      }
+      throw error;
+    }
+
     if (account.disabled) {
       throw new HttpsError(
         "permission-denied",
@@ -352,7 +389,12 @@ exports.submitDriverApplication = onCall(
       24
     );
 
-    if (!/^[+0-9][0-9\s()-]{8,23}$/.test(phoneNumber)) {
+    const digitCount = phoneNumber.replace(/\D/g, "").length;
+    if (
+      !/^[+0-9][0-9\s()-]{8,23}$/.test(phoneNumber) ||
+      digitCount < 10 ||
+      digitCount > 15
+    ) {
       throw new HttpsError("invalid-argument", "Phone number is invalid.");
     }
     if (!["motorcycle", "bicycle", "car", "other"].includes(vehicleType)) {
@@ -589,8 +631,17 @@ exports.setCustomerStatus = onCall(
       throw new HttpsError("invalid-argument", "Customer status is invalid.");
     }
 
-    const auth = getAuth();
-    const account = await auth.getUser(uid);
+    const authClient = getAuth();
+    let account;
+    try {
+      account = await authClient.getUser(uid);
+    } catch (error) {
+      if (error.code === "auth/user-not-found") {
+        throw new HttpsError("not-found", "Customer account was not found.");
+      }
+      throw error;
+    }
+
     if (hasCompanyAdminClaims(account.customClaims, account.email)) {
       throw new HttpsError(
         "failed-precondition",
@@ -619,13 +670,13 @@ exports.setCustomerStatus = onCall(
         );
       });
     if (enabled) {
-      await auth.updateUser(uid, { disabled: false });
+      await authClient.updateUser(uid, { disabled: false });
       await updateCustomerRecord();
     } else {
       await updateCustomerRecord();
-      await auth.updateUser(uid, { disabled: true });
+      await authClient.updateUser(uid, { disabled: true });
     }
-    await auth.revokeRefreshTokens(uid);
+    await authClient.revokeRefreshTokens(uid);
     return { uid, enabled };
   }
 );
@@ -638,12 +689,11 @@ exports.upsertRestaurant = onCall(
     const name = requiredText(data.name, "Restaurant name", 120);
     const address = requiredText(data.address, "Restaurant address", 240);
     const genre = requiredText(data.genre, "Restaurant category", 80);
-    const image = typeof data.image === "string" ? data.image.trim() : "";
+    const image = validateOptionalImageUrl(data.image, "Restaurant image URL");
     const latitude = Number(data.lat);
     const longitude = Number(data.lng);
     const isActive = data.isActive === undefined ? true : data.isActive;
     if (
-      (image && image.length > 2048) ||
       !validCoordinate(latitude, -90, 90) ||
       !validCoordinate(longitude, -180, 180) ||
       typeof isActive !== "boolean"
@@ -697,7 +747,17 @@ exports.assignRestaurantManager = onCall(
       "Restaurant ID",
       128
     );
-    const account = await getAuth().getUserByEmail(email);
+
+    let account;
+    try {
+      account = await getAuth().getUserByEmail(email);
+    } catch (error) {
+      if (error.code === "auth/user-not-found") {
+        throw new HttpsError("not-found", "Manager account was not found.");
+      }
+      throw error;
+    }
+
     if (account.disabled) {
       throw new HttpsError(
         "failed-precondition",
@@ -795,19 +855,12 @@ exports.updatePlatformSettings = onCall(
     await requireAdmin(request);
     const deliveryFee = Number(request.data?.deliveryFee);
     const serviceableArea = request.data?.serviceableArea;
+    const validPolygons = getServiceAreaPolygons(serviceableArea);
     if (
       !Number.isFinite(deliveryFee) ||
       deliveryFee < 0 ||
       deliveryFee > 100000 ||
-      !Array.isArray(serviceableArea) ||
-      serviceableArea.length < 3 ||
-      serviceableArea.length > 100 ||
-      !serviceableArea.every(
-        (coordinate) =>
-          coordinate &&
-          validCoordinate(coordinate.latitude, -90, 90) &&
-          validCoordinate(coordinate.longitude, -180, 180)
-      )
+      !validPolygons
     ) {
       throw new HttpsError(
         "invalid-argument",
@@ -815,13 +868,15 @@ exports.updatePlatformSettings = onCall(
       );
     }
 
+    const cleanDeliveryFee = roundCurrency(deliveryFee);
+    const vertexCount = getServiceAreaVertexCount(serviceableArea);
     const settingsRef = db.collection("platformSettings").doc("delivery");
     const auditRef = db.collection("adminAuditLogs").doc();
     await db.runTransaction(async (transaction) => {
       transaction.set(
         settingsRef,
         {
-          deliveryFee,
+          deliveryFee: cleanDeliveryFee,
           serviceableArea,
           updatedAt: FieldValue.serverTimestamp(),
           updatedBy: request.auth.uid,
@@ -831,11 +886,16 @@ exports.updatePlatformSettings = onCall(
       transaction.set(
         auditRef,
         auditRecord(request, "delivery_settings_updated", "delivery", {
-          deliveryFee,
-          vertexCount: serviceableArea.length,
+          deliveryFee: cleanDeliveryFee,
+          vertexCount,
+          polygonCount: validPolygons.length,
         })
       );
     });
-    return { deliveryFee, vertexCount: serviceableArea.length };
+    return {
+      deliveryFee: cleanDeliveryFee,
+      vertexCount,
+      polygonCount: validPolygons.length,
+    };
   }
 );

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import DishInfo from "./DishInfo";
 import { db } from "../../firebase/firebase";
 import {
@@ -34,14 +34,21 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
   const [status, setStatus] = useState(selectedOrder?.status || "PENDING");
   const [isUpdating, setIsUpdating] = useState(false);
   const [error, setError] = useState("");
+  const isMountedRef = useRef(true);
 
-  const closeModal = () => {
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const closeModal = useCallback(() => {
     if (typeof onClose === "function") {
       onClose();
     } else if (typeof setIsActive === "function") {
       setIsActive(false);
     }
-  };
+  }, [onClose, setIsActive]);
 
   useEffect(() => {
     if (selectedOrder?.status) {
@@ -57,7 +64,7 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  });
+  }, [closeModal, isUpdating]);
 
   useEffect(() => {
     if (!selectedOrder?.id) {
@@ -132,9 +139,12 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
         transaction.update(orderRef, { status: nextStatus });
       });
 
-      setStatus(serverStatus);
+      if (isMountedRef.current) {
+        setStatus(serverStatus);
+      }
     } catch (updateError) {
       console.error("Failed to update order status:", updateError);
+      if (!isMountedRef.current) return;
       if (updateError.serverStatus) {
         setStatus(updateError.serverStatus);
       }
@@ -144,7 +154,9 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
           : updateError.message || "Could not update order status."
       );
     } finally {
-      setIsUpdating(false);
+      if (isMountedRef.current) {
+        setIsUpdating(false);
+      }
     }
   };
 
@@ -202,6 +214,11 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
               Current Status:{" "}
               <span className={statusMeta.color}>{statusMeta.text}</span>
             </h4>
+            {status === "CANCELLED" && selectedOrder?.cancellationReason ? (
+              <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                Reason: {selectedOrder.cancellationReason}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-y-2">
@@ -235,7 +252,7 @@ const OrderModal = ({ setIsActive, onClose, selectedOrder }) => {
 
               <div className="w-full flex py-4 justify-around font-bold text-lg text-gray-700">
                 <div>Total:</div>
-                <div>Rs. {formattedTotal}</div>
+                <div>EGP {formattedTotal}</div>
               </div>
 
               <div className="flex justify-between items-center">

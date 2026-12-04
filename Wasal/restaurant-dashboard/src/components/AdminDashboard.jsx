@@ -22,16 +22,15 @@ const sections = [
 ];
 
 const defaultArea = [
-  { latitude: 27.45806, longitude: 94.86509 },
-  { latitude: 27.43221, longitude: 94.87659 },
-  { latitude: 27.42663, longitude: 94.88422 },
-  { latitude: 27.42913, longitude: 94.89302 },
-  { latitude: 27.43654, longitude: 94.91953 },
-  { latitude: 27.46781, longitude: 94.95493 },
-  { latitude: 27.50657, longitude: 94.95214 },
-  { latitude: 27.50187, longitude: 94.93244 },
-  { latitude: 27.49088, longitude: 94.91515 },
-  { latitude: 27.46932, longitude: 94.87897 },
+  { latitude: 31.65, longitude: 25.0 },
+  { latitude: 31.7, longitude: 34.9 },
+  { latitude: 29.5, longitude: 35.0 },
+  { latitude: 27.8, longitude: 34.5 },
+  { latitude: 24.0, longitude: 35.6 },
+  { latitude: 22.0, longitude: 36.9 },
+  { latitude: 22.0, longitude: 25.0 },
+  { latitude: 25.0, longitude: 24.7 },
+  { latitude: 29.0, longitude: 24.7 },
 ];
 
 const emptyRestaurant = {
@@ -45,12 +44,28 @@ const emptyRestaurant = {
   isActive: true,
 };
 
+const RESTAURANT_FIELDS = [
+  ["name", "Restaurant name", "text", 120],
+  ["address", "Address", "text", 240],
+  ["genre", "Category", "text", 80],
+  ["image", "Image URL (optional)", "url", 2048],
+  ["lat", "Latitude", "number", undefined],
+  ["lng", "Longitude", "number", undefined],
+];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 const callAdminFunction = async (name, data) =>
   httpsCallable(functions, name)(data);
 
 const dateLabel = (timestamp) => {
   if (!timestamp?.toDate) return "—";
   return timestamp.toDate().toLocaleString();
+};
+
+const formatOrderTotal = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? `EGP ${parsed.toFixed(2)}` : "—";
 };
 
 function isValidHttpUrl(value) {
@@ -111,6 +126,25 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   const [reasonError, setReasonError] = useState("");
 
   const requestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!reasonModal) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setReasonModal(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [reasonModal]);
 
   const loadSection = useCallback(async () => {
     const requestId = ++requestIdRef.current;
@@ -136,7 +170,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             )
           ),
         ]);
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setPendingApplications(
           applicationsSnapshot.docs.map((snapshot) => ({
             ...snapshot.data(),
@@ -160,7 +194,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             )
           ),
         ]);
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((restaurant) => ({
             ...restaurant.data(),
@@ -181,7 +215,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             limit(100)
           )
         );
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((order) => ({ ...order.data(), id: order.id }))
         );
@@ -189,18 +223,22 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
         const snapshot = await getDocs(
           query(collection(db, "user"), limit(100))
         );
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((user) => ({ ...user.data(), id: user.id }))
         );
       } else if (activeSection === "operations") {
         const snapshot = await getDoc(doc(db, "platformSettings", "delivery"));
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setSettingsConfigured(snapshot.exists());
+        const savedFee = snapshot.exists() ? snapshot.data().deliveryFee : undefined;
         const nextSettings = snapshot.exists()
           ? {
-              deliveryFee: snapshot.data().deliveryFee ?? 40,
-              serviceableArea: Array.isArray(snapshot.data().serviceableArea)
+              deliveryFee:
+                typeof savedFee === "number" && Number.isFinite(savedFee)
+                  ? savedFee
+                  : 40,
+              serviceableArea: isValidServiceableArea(snapshot.data().serviceableArea)
                 ? snapshot.data().serviceableArea
                 : defaultArea,
             }
@@ -216,14 +254,14 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
             limit(100)
           )
         );
-        if (requestId !== requestIdRef.current) return false;
+        if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
         setRecords(
           snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id }))
         );
       }
       return true;
     } catch (loadError) {
-      if (requestId !== requestIdRef.current) return false;
+      if (!isMountedRef.current || requestId !== requestIdRef.current) return false;
       console.error(`Failed to load admin ${activeSection}:`, loadError);
       setError(
         loadError.code === "permission-denied"
@@ -232,7 +270,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       );
       return false;
     } finally {
-      if (requestId === requestIdRef.current) {
+      if (isMountedRef.current && requestId === requestIdRef.current) {
         setLoading(false);
       }
     }
@@ -246,25 +284,31 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
   }, [loadSection]);
 
   const runAction = async (id, action, successMessage) => {
+    if (busyId) return false;
     setBusyId(id);
     setError("");
     setMessage("");
     try {
       await action();
+      if (!isMountedRef.current) return false;
       const refreshed = await loadSection();
-      if (!refreshed) return false;
+      if (!refreshed || !isMountedRef.current) return false;
       setMessage(successMessage);
       return true;
     } catch (actionError) {
+      if (!isMountedRef.current) return false;
       console.error("Company admin action failed:", actionError);
       setError(actionError.message || "The action could not be completed.");
       return false;
     } finally {
-      setBusyId("");
+      if (isMountedRef.current) {
+        setBusyId("");
+      }
     }
   };
 
   const openReasonPrompt = (config) => {
+    if (busyId) return;
     setReasonText("");
     setReasonError("");
     setReasonModal(config);
@@ -352,14 +396,21 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     const trimmedAddress = restaurantForm.address.trim();
     const trimmedGenre = restaurantForm.genre.trim();
     const trimmedImage = restaurantForm.image.trim();
-    const lat = Number(restaurantForm.lat);
-    const lng = Number(restaurantForm.lng);
+    const latRaw = String(restaurantForm.lat ?? "").trim();
+    const lngRaw = String(restaurantForm.lng ?? "").trim();
+    const lat = Number(latRaw);
+    const lng = Number(lngRaw);
 
     if (!trimmedName || !trimmedAddress || !trimmedGenre) {
       setError("Restaurant name, address, and category are required.");
       return;
     }
-    if (!isValidCoordinate(lat, -90, 90) || !isValidCoordinate(lng, -180, 180)) {
+    if (
+      !latRaw ||
+      !lngRaw ||
+      !isValidCoordinate(lat, -90, 90) ||
+      !isValidCoordinate(lng, -180, 180)
+    ) {
       setError("Latitude must be between -90 and 90, and longitude between -180 and 180.");
       return;
     }
@@ -383,7 +434,9 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       restaurantForm.id || "new-restaurant",
       async () => {
         await callAdminFunction("upsertRestaurant", data);
-        setRestaurantForm(emptyRestaurant);
+        if (isMountedRef.current) {
+          setRestaurantForm(emptyRestaurant);
+        }
       },
       "Restaurant saved."
     );
@@ -391,8 +444,13 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
 
   const assignManager = (event) => {
     event.preventDefault();
-    if (!managerRestaurantId || !managerEmail.trim()) {
+    const trimmedEmail = managerEmail.trim();
+    if (!managerRestaurantId || !trimmedEmail) {
       setError("Select a restaurant and enter a manager email.");
+      return;
+    }
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setError("Enter a valid manager email address.");
       return;
     }
     return runAction(
@@ -400,11 +458,11 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
       () =>
         callAdminFunction("assignRestaurantManager", {
           restaurantId: managerRestaurantId,
-          email: managerEmail.trim(),
+          email: trimmedEmail,
         }),
       "Restaurant manager assigned."
     ).then((succeeded) => {
-      if (succeeded) {
+      if (succeeded && isMountedRef.current) {
         setManagerEmail("");
         setManagerRestaurantId("");
       }
@@ -431,8 +489,9 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
 
   const saveOperations = (event) => {
     event.preventDefault();
-    const numericFee = Number(settings.deliveryFee);
-    if (!Number.isFinite(numericFee) || numericFee < 0 || numericFee > 100000) {
+    const rawFee = String(settings.deliveryFee ?? "").trim();
+    const numericFee = Number(rawFee);
+    if (!rawFee || !Number.isFinite(numericFee) || numericFee < 0 || numericFee > 100000) {
       setError("Delivery fee must be between 0 and 100000.");
       return;
     }
@@ -480,13 +539,13 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
               </p>
               <div className="mt-4 flex gap-2">
                 <ActionButton
-                  disabled={busyId === application.id}
+                  disabled={Boolean(busyId)}
                   onClick={() => reviewApplication(application, "approved")}
                 >
                   Approve
                 </ActionButton>
                 <ActionButton
-                  disabled={busyId === application.id}
+                  disabled={Boolean(busyId)}
                   onClick={() => reviewApplication(application, "rejected")}
                   tone="danger"
                 >
@@ -515,7 +574,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
               </p>
             </div>
             <ActionButton
-              disabled={busyId === driver.id}
+              disabled={Boolean(busyId)}
               onClick={() => changeDriverStatus(driver)}
               tone={driver.status === "suspended" ? "primary" : "danger"}
             >
@@ -528,158 +587,170 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     </>
   );
 
-  const renderRestaurants = () => (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
-      <Section title="Restaurant directory">
-        {records.map((restaurant) => (
-          <article
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
-            key={restaurant.id}
-          >
-            <div>
-              <p className="font-semibold">{restaurant.name}</p>
-              <p className="text-sm text-gray-500">
-                {restaurant.address} · {restaurant.genre}
-              </p>
-              <p className="text-sm text-gray-500">
-                {restaurant.isActive === false ? "Inactive" : "Active"}
-              </p>
-            </div>
-            <ActionButton
-              onClick={() => {
-                setRestaurantForm({
-                  ...emptyRestaurant,
-                  ...restaurant,
-                  isActive: restaurant.isActive !== false,
-                  lat: String(restaurant.lat ?? ""),
-                  lng: String(restaurant.lng ?? ""),
-                });
-              }}
-            >
-              Edit
-            </ActionButton>
-          </article>
-        ))}
-        {!records.length ? <EmptyState>No restaurants found.</EmptyState> : null}
-      </Section>
-      <div className="space-y-6">
-        <Section title="Restaurant manager access">
-          {restaurantManagers.map((manager) => (
+  const renderRestaurants = () => {
+    const restaurantNameById = new Map(records.map((item) => [item.id, item.name]));
+
+    return (
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
+        <Section title="Restaurant directory">
+          {records.map((restaurant) => (
             <article
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
-              key={manager.id}
+              key={restaurant.id}
             >
               <div>
-                <p className="font-semibold">{manager.email || manager.id}</p>
+                <p className="font-semibold">{restaurant.name}</p>
                 <p className="text-sm text-gray-500">
-                  Restaurant: {manager.restaurantId} · Status: {manager.status || "active"}
+                  {restaurant.address} · {restaurant.genre}
+                </p>
+                <p className="text-sm text-gray-500">
+                  {restaurant.isActive === false ? "Inactive" : "Active"}
                 </p>
               </div>
               <ActionButton
-                disabled={busyId === manager.id}
-                onClick={() => changeRestaurantManagerStatus(manager)}
-                tone={manager.status === "suspended" ? "primary" : "danger"}
+                disabled={Boolean(busyId)}
+                onClick={() => {
+                  setRestaurantForm({
+                    id: restaurant.id || "",
+                    name: restaurant.name || "",
+                    address: restaurant.address || "",
+                    genre: restaurant.genre || "",
+                    image: restaurant.image || "",
+                    lat:
+                      restaurant.lat !== undefined && restaurant.lat !== null
+                        ? String(restaurant.lat)
+                        : "",
+                    lng:
+                      restaurant.lng !== undefined && restaurant.lng !== null
+                        ? String(restaurant.lng)
+                        : "",
+                    isActive: restaurant.isActive !== false,
+                  });
+                }}
               >
-                {manager.status === "suspended" ? "Reactivate" : "Suspend"}
+                Edit
               </ActionButton>
             </article>
           ))}
-          {!restaurantManagers.length ? (
-            <EmptyState>No restaurant managers found.</EmptyState>
-          ) : null}
+          {!records.length ? <EmptyState>No restaurants found.</EmptyState> : null}
         </Section>
-        <Section title={restaurantForm.id ? "Edit restaurant" : "Add restaurant"}>
-          <form className="space-y-3" onSubmit={saveRestaurant}>
-            {[
-              ["name", "Restaurant name", "text"],
-              ["address", "Address", "text"],
-              ["genre", "Category", "text"],
-              ["image", "Image URL (optional)", "url"],
-              ["lat", "Latitude", "number"],
-              ["lng", "Longitude", "number"],
-            ].map(([name, label, inputType]) => (
-              <label className="block text-sm font-medium" key={name}>
-                {label}
+        <div className="space-y-6">
+          <Section title="Restaurant manager access">
+            {restaurantManagers.map((manager) => (
+              <article
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+                key={manager.id}
+              >
+                <div>
+                  <p className="font-semibold">{manager.email || manager.id}</p>
+                  <p className="text-sm text-gray-500">
+                    Restaurant:{" "}
+                    {restaurantNameById.get(manager.restaurantId) ||
+                      manager.restaurantId ||
+                      "Unassigned"}{" "}
+                    · Status: {manager.status || "active"}
+                  </p>
+                </div>
+                <ActionButton
+                  disabled={Boolean(busyId)}
+                  onClick={() => changeRestaurantManagerStatus(manager)}
+                  tone={manager.status === "suspended" ? "primary" : "danger"}
+                >
+                  {manager.status === "suspended" ? "Reactivate" : "Suspend"}
+                </ActionButton>
+              </article>
+            ))}
+            {!restaurantManagers.length ? (
+              <EmptyState>No restaurant managers found.</EmptyState>
+            ) : null}
+          </Section>
+          <Section title={restaurantForm.id ? "Edit restaurant" : "Add restaurant"}>
+            <form className="space-y-3" onSubmit={saveRestaurant}>
+              {RESTAURANT_FIELDS.map(([name, label, inputType, maxLength]) => (
+                <label className="block text-sm font-medium" key={name}>
+                  {label}
+                  <input
+                    className="mt-1 w-full rounded-lg border p-2"
+                    maxLength={maxLength}
+                    onChange={(event) =>
+                      setRestaurantForm((current) => ({
+                        ...current,
+                        [name]: event.target.value,
+                      }))
+                    }
+                    required={name !== "image"}
+                    step={inputType === "number" ? "any" : undefined}
+                    type={inputType}
+                    value={restaurantForm[name]}
+                  />
+                </label>
+              ))}
+              <label className="flex items-center gap-2 text-sm">
                 <input
-                  className="mt-1 w-full rounded-lg border p-2"
+                  checked={restaurantForm.isActive}
                   onChange={(event) =>
                     setRestaurantForm((current) => ({
                       ...current,
-                      [name]: event.target.value,
+                      isActive: event.target.checked,
                     }))
                   }
-                  required={name !== "image"}
-                  step={inputType === "number" ? "any" : undefined}
-                  type={inputType}
-                  value={restaurantForm[name]}
+                  type="checkbox"
+                />
+                Restaurant is active
+              </label>
+              <ActionButton disabled={Boolean(busyId)}>
+                Save restaurant
+              </ActionButton>
+              {restaurantForm.id ? (
+                <button
+                  className="ml-3 text-sm text-gray-600 underline"
+                  onClick={() => setRestaurantForm(emptyRestaurant)}
+                  type="button"
+                >
+                  Cancel edit
+                </button>
+              ) : null}
+            </form>
+          </Section>
+
+          <Section title="Assign restaurant manager">
+            <form className="space-y-3" onSubmit={assignManager}>
+              <label className="block text-sm font-medium">
+                Restaurant
+                <select
+                  className="mt-1 w-full rounded-lg border bg-white p-2"
+                  onChange={(event) => setManagerRestaurantId(event.target.value)}
+                  required
+                  value={managerRestaurantId}
+                >
+                  <option value="">Select a restaurant</option>
+                  {records.map((restaurant) => (
+                    <option key={restaurant.id} value={restaurant.id}>
+                      {restaurant.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-sm font-medium">
+                Manager account email
+                <input
+                  className="mt-1 w-full rounded-lg border p-2"
+                  onChange={(event) => setManagerEmail(event.target.value)}
+                  placeholder="manager@example.com"
+                  required
+                  type="email"
+                  value={managerEmail}
                 />
               </label>
-            ))}
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                checked={restaurantForm.isActive}
-                onChange={(event) =>
-                  setRestaurantForm((current) => ({
-                    ...current,
-                    isActive: event.target.checked,
-                  }))
-                }
-                type="checkbox"
-              />
-              Restaurant is active
-            </label>
-            <ActionButton disabled={busyId === (restaurantForm.id || "new-restaurant")}>
-              Save restaurant
-            </ActionButton>
-            {restaurantForm.id ? (
-              <button
-                className="ml-3 text-sm text-gray-600 underline"
-                onClick={() => setRestaurantForm(emptyRestaurant)}
-                type="button"
-              >
-                Cancel edit
-              </button>
-            ) : null}
-          </form>
-        </Section>
-
-        <Section title="Assign restaurant manager">
-          <form className="space-y-3" onSubmit={assignManager}>
-            <label className="block text-sm font-medium">
-              Restaurant
-              <select
-                className="mt-1 w-full rounded-lg border bg-white p-2"
-                onChange={(event) => setManagerRestaurantId(event.target.value)}
-                required
-                value={managerRestaurantId}
-              >
-                <option value="">Select a restaurant</option>
-                {records.map((restaurant) => (
-                  <option key={restaurant.id} value={restaurant.id}>
-                    {restaurant.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm font-medium">
-              Manager account email
-              <input
-                className="mt-1 w-full rounded-lg border p-2"
-                onChange={(event) => setManagerEmail(event.target.value)}
-                placeholder="manager@example.com"
-                required
-                type="email"
-                value={managerEmail}
-              />
-            </label>
-            <ActionButton disabled={Boolean(busyId)}>
-              Assign manager
-            </ActionButton>
-          </form>
-        </Section>
+              <ActionButton disabled={Boolean(busyId)}>
+                Assign manager
+              </ActionButton>
+            </form>
+          </Section>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderOrders = () => (
     <Section title="Latest orders (up to 100)">
@@ -696,17 +767,17 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
               Order {order.id} · Customer {order.userFirstName || order.userId}
             </p>
             <p className="text-sm text-gray-500">
-              Total {order.total} · {dateLabel(order.createdAt)}
+              Total {formatOrderTotal(order.total)} · {dateLabel(order.createdAt)}
             </p>
             {order.status === "CANCELLED" ? (
               <p className="text-sm text-red-700">
-                Cancellation: {order.cancellationReason}
+                Cancellation: {order.cancellationReason || "No reason provided"}
               </p>
             ) : null}
           </div>
           {!["COMPLETE", "CANCELLED"].includes(order.status) ? (
             <ActionButton
-              disabled={busyId === order.id}
+              disabled={Boolean(busyId)}
               onClick={() => cancelOrder(order)}
               tone="danger"
             >
@@ -741,7 +812,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
               </p>
             </div>
             <ActionButton
-              disabled={busyId === customer.id}
+              disabled={Boolean(busyId)}
               onClick={() => changeCustomerStatus(customer)}
               tone={isSuspended ? "primary" : "danger"}
             >
@@ -758,12 +829,12 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     <Section title="Delivery settings">
       {!settingsConfigured ? (
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-          No saved delivery settings yet. The app is using its existing INR 40 fee and default service area until you save this form.
+          No saved delivery settings yet. The app is using its existing EGP 40 fee and default Egypt service area until you save this form.
         </p>
       ) : null}
       <form className="max-w-3xl space-y-4" onSubmit={saveOperations}>
         <label className="block text-sm font-medium">
-          Delivery fee (INR)
+          Delivery fee (EGP)
           <input
             className="mt-1 w-full rounded-lg border p-3"
             min="0"
@@ -792,7 +863,7 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
         <p className="text-sm text-gray-500">
           Points must form valid polygon(s). New orders outside this service area are rejected by the server.
         </p>
-        <ActionButton disabled={busyId === "delivery-settings"}>
+        <ActionButton disabled={Boolean(busyId)}>
           Save delivery settings
         </ActionButton>
       </form>
@@ -831,10 +902,15 @@ const AdminDashboard = ({ adminUser, onSignOut }) => {
     <main className="min-h-screen bg-slate-50 p-4 md:p-8">
       {reasonModal ? (
         <div
-          className="fixed inset-0 z-20 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
           aria-labelledby="reason-modal-title"
+          aria-modal="true"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/50 p-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setReasonModal(null);
+            }
+          }}
+          role="dialog"
         >
           <form
             onSubmit={submitReasonModal}

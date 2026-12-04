@@ -13,9 +13,11 @@ const BasketIcon = () => {
   const items = useSelector(selectBasketItems);
   const basketTotal = useSelector(selectBasketTotal);
 
-  if (items.length === 0) return null;
+  if (!Array.isArray(items) || items.length === 0) return null;
 
-  const safeTotal = Number.isFinite(basketTotal) ? basketTotal : 0;
+  const parsedTotal = Number(basketTotal);
+  const safeTotal =
+    Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : 0;
 
   return (
     <View
@@ -23,6 +25,7 @@ const BasketIcon = () => {
       className="absolute w-full z-50"
     >
       <TouchableOpacity
+        accessibilityLabel={`View basket, ${items.length} items, total ${safeTotal.toFixed(2)} EGP`}
         accessibilityRole="button"
         onPress={() => navigation.navigate("Basket")}
         className="bg-[#4ade80] mx-3 px-3 py-3 rounded-3xl items-center space-x-2 flex-row shadow-md"
@@ -36,7 +39,7 @@ const BasketIcon = () => {
           View Basket
         </Text>
         <Text className="text-lg text-white font-extrabold">
-          <Currency quantity={safeTotal} currency="INR" />
+          <Currency quantity={safeTotal} currency="EGP" />
         </Text>
       </TouchableOpacity>
     </View>

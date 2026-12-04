@@ -29,7 +29,10 @@ import * as Location from "expo-location";
 import SearchCard from "../components/SearchCard";
 import { MAP_STYLE_URL } from "../mapConfig";
 
-const DEFAULT_MAP_CENTER = [94.9, 27.47];
+const DEFAULT_MAP_CENTER = [31.2357, 30.0444];
+
+const isValidNumericCoord = (value) =>
+  typeof value === "number" && Number.isFinite(value);
 
 const Home = () => {
   const { user, dbUser } = UserAuth();
@@ -143,12 +146,11 @@ const Home = () => {
     setReloadTick((prev) => prev + 1);
   }, []);
 
-  const savedLat = Number(dbUser?.latitude);
-  const savedLng = Number(dbUser?.longitude);
   const hasSavedLocation =
-    Number.isFinite(savedLat) && Number.isFinite(savedLng);
+    isValidNumericCoord(dbUser?.latitude) &&
+    isValidNumericCoord(dbUser?.longitude);
   const mapCenter = hasSavedLocation
-    ? [savedLng, savedLat]
+    ? [dbUser.longitude, dbUser.latitude]
     : DEFAULT_MAP_CENTER;
 
   return (
@@ -225,7 +227,11 @@ const Home = () => {
           searchResults.length > 0 ? (
             searchResults.map((result, index) => (
               <SearchCard
-                key={result.id ? `${result.restaurantId ? "dish" : "rest"}-${result.id}` : `search-${index}`}
+                key={
+                  result.id
+                    ? `${result.restaurantId ? "dish" : "rest"}-${result.id}`
+                    : `search-${index}`
+                }
                 results={result}
               />
             ))
@@ -265,12 +271,9 @@ const Home = () => {
                     id={item.id}
                     title={item.name}
                     rating={item.rating}
-                    description={item.description}
                     address={item.address}
                     genre={item.genre}
                     image={item.image}
-                    lat={item.lat}
-                    lng={item.lng}
                     minDeliveryTime={item.minDeliveryTime}
                     maxDeliveryTime={item.maxDeliveryTime}
                   />

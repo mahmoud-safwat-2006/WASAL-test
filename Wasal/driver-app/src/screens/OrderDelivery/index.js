@@ -52,12 +52,19 @@ const OrderDelivery = ({ route }) => {
   const [isUpdating, setIsUpdating] = useState(false);
   const navigation = useNavigation();
 
+  const isMountedRef = useRef(true);
   const bottomSheetRef = useRef(null);
   const { width, height } = useWindowDimensions();
   const snapPoints = useMemo(() => ["15%", "95%"], []);
   const mapRef = useRef(null);
 
   const orderId = order?.id;
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!orderId) return undefined;
@@ -70,7 +77,9 @@ const OrderDelivery = ({ route }) => {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (isCancelled) return;
         if (status !== "granted") {
-          setLocationError("Location permission is required for delivery navigation.");
+          setLocationError(
+            "Location permission is required for delivery navigation."
+          );
           return;
         }
 
@@ -101,7 +110,9 @@ const OrderDelivery = ({ route }) => {
       } catch (error) {
         console.error("Failed to load driver location:", error);
         if (!isCancelled) {
-          setLocationError("Could not read your location. Check permissions and try again.");
+          setLocationError(
+            "Could not read your location. Check permissions and try again."
+          );
         }
       }
     };
@@ -133,7 +144,11 @@ const OrderDelivery = ({ route }) => {
     const unsubscribeOrder = onSnapshot(
       doc(db, "orders", orderId),
       (snapshot) => {
-        if (isCancelled || !snapshot.exists()) return;
+        if (isCancelled) return;
+        if (!snapshot.exists()) {
+          Alert.alert("Order removed", "This order is no longer available.");
+          return;
+        }
         const freshOrder = { ...snapshot.data(), id: snapshot.id };
         setOrder(freshOrder);
         setDeliveryStatus(freshOrder.status);
@@ -157,6 +172,14 @@ const OrderDelivery = ({ route }) => {
     };
   }, [orderId]);
 
+  const navigateBack = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate("OrdersScreen");
+    }
+  };
+
   if (!orderId) {
     return (
       <View
@@ -169,8 +192,11 @@ const OrderDelivery = ({ route }) => {
           Order details are unavailable.
         </Text>
         <Pressable
-          style={[styles.buttonContainer, { backgroundColor: "#000", width: "100%" }]}
-          onPress={() => navigation.goBack()}
+          style={[
+            styles.buttonContainer,
+            { backgroundColor: "#000", width: "100%" },
+          ]}
+          onPress={navigateBack}
         >
           <Text style={styles.buttonText}>Back to orders</Text>
         </Pressable>
@@ -188,8 +214,11 @@ const OrderDelivery = ({ route }) => {
       >
         <Text style={{ textAlign: "center", margin: 24 }}>{locationError}</Text>
         <Pressable
-          style={[styles.buttonContainer, { backgroundColor: "#000", width: "100%" }]}
-          onPress={() => navigation.goBack()}
+          style={[
+            styles.buttonContainer,
+            { backgroundColor: "#000", width: "100%" },
+          ]}
+          onPress={navigateBack}
         >
           <Text style={styles.buttonText}>Back to orders</Text>
         </Pressable>
@@ -220,7 +249,7 @@ const OrderDelivery = ({ route }) => {
     if (isUpdating) return;
 
     if (deliveryStatus === "COMPLETE") {
-      navigation.goBack();
+      navigateBack();
       Alert.alert(
         "Order Delivered 🎉",
         "You delivered the order successfully!",
@@ -230,7 +259,7 @@ const OrderDelivery = ({ route }) => {
     }
 
     if (deliveryStatus === "CANCELLED") {
-      navigation.goBack();
+      navigateBack();
       return;
     }
 
@@ -241,7 +270,7 @@ const OrderDelivery = ({ route }) => {
     }[deliveryStatus];
 
     if (!nextStatus) {
-      navigation.goBack();
+      navigateBack();
       return;
     }
 
@@ -265,7 +294,7 @@ const OrderDelivery = ({ route }) => {
             "This order was updated elsewhere. Return to the order list."
           );
         }
-        if (deliveryStatus === "READY" && serverOrder.driverId) {
+        if (deliveryStatus === "READY" && serverOrder.driverId != null) {
           throw new Error("Another driver already accepted this order.");
         }
         if (deliveryStatus !== "READY" && serverOrder.driverId !== driverUid) {
@@ -278,6 +307,7 @@ const OrderDelivery = ({ route }) => {
         });
       });
 
+      if (!isMountedRef.current) return;
       setDeliveryStatus(nextStatus);
       bottomSheetRef.current?.collapse();
       if (nextStatus === "DRIVERACCEPTED") {
@@ -289,14 +319,18 @@ const OrderDelivery = ({ route }) => {
       }
     } catch (error) {
       console.error("Failed to update delivery status:", error);
-      Alert.alert(
-        "Order update failed",
-        error.code === "permission-denied"
-          ? "You do not have permission to update this order."
-          : error.message || "Please try again."
-      );
+      if (isMountedRef.current) {
+        Alert.alert(
+          "Order update failed",
+          error.code === "permission-denied"
+            ? "You do not have permission to update this order."
+            : error.message || "Please try again."
+        );
+      }
     } finally {
-      setIsUpdating(false);
+      if (isMountedRef.current) {
+        setIsUpdating(false);
+      }
     }
   };
 
@@ -310,7 +344,10 @@ const OrderDelivery = ({ route }) => {
       : order.restaurantLongitude;
 
     if (!isValidCoord(destLat, destLng)) {
-      Alert.alert("Navigation unavailable", "Destination coordinates are missing.");
+      Alert.alert(
+        "Navigation unavailable",
+        "Destination coordinates are missing."
+      );
       return;
     }
 
@@ -353,7 +390,10 @@ const OrderDelivery = ({ route }) => {
         <MapLibreGL.Camera
           ref={mapRef}
           defaultSettings={{
-            centerCoordinate: [driverLocation.longitude, driverLocation.latitude],
+            centerCoordinate: [
+              driverLocation.longitude,
+              driverLocation.latitude,
+            ],
             zoomLevel: 13,
           }}
           followUserLocation
@@ -380,7 +420,10 @@ const OrderDelivery = ({ route }) => {
           <MapLibreGL.PointAnnotation
             id={`customer-${orderId}`}
             coordinate={[order.userLongitude, order.userLatitude]}
-            title={`${order.userFirstName || ""} ${order.userLastName || ""}`.trim() || "Customer"}
+            title={
+              `${order.userFirstName || ""} ${order.userLastName || ""}`.trim() ||
+              "Customer"
+            }
             snippet={order.userAddress || ""}
           >
             <View
@@ -464,7 +507,7 @@ const OrderDelivery = ({ route }) => {
             ) : null}
 
             <Text style={{ fontSize: 18, fontWeight: "700", marginBottom: 12 }}>
-              Collect (Cash): Rs. {formattedTotal}
+              Collect (Cash): EGP {formattedTotal}
             </Text>
 
             <View style={styles.orderDetailsContainer}>
@@ -486,7 +529,7 @@ const OrderDelivery = ({ route }) => {
                 { backgroundColor: "#000", marginBottom: 10 },
               ]}
               disabled={isUpdating}
-              onPress={() => navigation.navigate("OrdersScreen")}
+              onPress={navigateBack}
             >
               <Text style={styles.buttonText}>Back</Text>
             </Pressable>

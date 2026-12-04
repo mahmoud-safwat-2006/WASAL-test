@@ -34,7 +34,11 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
   const allBasketItems = useSelector(selectBasketItems);
   const basketRestaurantId = useSelector(selectBasketRestaurantId);
 
+  const safeItems = Array.isArray(items) ? items : [];
+  const safeBasketItems = Array.isArray(allBasketItems) ? allBasketItems : [];
   const numericPrice = Number(price);
+  const safeDisplayPrice =
+    Number.isFinite(numericPrice) && numericPrice >= 0 ? numericPrice : 0;
   const safeImageUri = getSafeImageUri(image);
   const dishName = name || "Dish";
 
@@ -58,7 +62,11 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
       image: safeImageUri || "",
     };
 
-    if (basketRestaurantId && basketRestaurantId !== restaurantId) {
+    if (
+      safeBasketItems.length > 0 &&
+      basketRestaurantId &&
+      basketRestaurantId !== restaurantId
+    ) {
       Alert.alert(
         "Different restaurant",
         `Your basket currently has items from another restaurant. Clear the basket and add ${dishName}?`,
@@ -77,7 +85,7 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
       return;
     }
 
-    if (items.length >= MAX_QTY_PER_DISH) {
+    if (safeItems.length >= MAX_QTY_PER_DISH) {
       Alert.alert(
         "Quantity limit reached",
         `You can order up to ${MAX_QTY_PER_DISH} of the same item.`
@@ -85,8 +93,8 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
       return;
     }
 
-    const uniqueDishCount = new Set(allBasketItems.map((item) => item.id)).size;
-    if (items.length === 0 && uniqueDishCount >= MAX_UNIQUE_DISHES) {
+    const uniqueDishCount = new Set(safeBasketItems.map((item) => item.id)).size;
+    if (safeItems.length === 0 && uniqueDishCount >= MAX_UNIQUE_DISHES) {
       Alert.alert(
         "Basket limit reached",
         `You can add up to ${MAX_UNIQUE_DISHES} different dishes per order.`
@@ -98,7 +106,7 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
   };
 
   const removeItemFromBasket = () => {
-    if (items.length === 0) return;
+    if (safeItems.length === 0) return;
     dispatch(removeFromBasket({ id }));
   };
 
@@ -111,10 +119,7 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
             <Text className="text-gray-400">{description}</Text>
           ) : null}
           <Text className="text-gray-600 mt-3 text-base font-medium">
-            <Currency
-              quantity={Number.isFinite(numericPrice) ? numericPrice : 0}
-              currency="INR"
-            />
+            <Currency quantity={safeDisplayPrice} currency="EGP" />
           </Text>
         </View>
 
@@ -133,20 +138,26 @@ const DishRow = ({ id, name, description, price, image, restaurantId }) => {
           <View className="bg-white pt-3 w-28">
             <View className="flex-row items-center justify-between">
               <TouchableOpacity
+                accessibilityLabel={`Remove one ${dishName}`}
+                accessibilityRole="button"
                 onPress={removeItemFromBasket}
-                disabled={items.length === 0}
+                disabled={safeItems.length === 0}
               >
                 <MinusCircleIcon
-                  color={items.length > 0 ? "#4ade80" : "lightgray"}
+                  color={safeItems.length > 0 ? "#4ade80" : "lightgray"}
                   size={38}
                 />
               </TouchableOpacity>
 
               <Text className="font-semibold text-base text-gray-700">
-                {items.length}
+                {safeItems.length}
               </Text>
 
-              <TouchableOpacity onPress={addItems}>
+              <TouchableOpacity
+                accessibilityLabel={`Add one ${dishName}`}
+                accessibilityRole="button"
+                onPress={addItems}
+              >
                 <PlusCircleIcon color="#4ade80" size={38} />
               </TouchableOpacity>
             </View>
