@@ -1,0 +1,174 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && request.auth.token.get("companyAdmin", false) == true
+        && request.auth.token.get("companyAdminEmail", "") == request.auth.token.email;
+    }
+
+    function staffPath() {
+      return /databases/$(database)/documents/staff/$(request.auth.uid);
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/user/$(request.auth.uid);
+    }
+
+    function isActiveCustomer() {
+      return signedIn()
+        && (!exists(userPath())
+          || get(userPath()).data.get("accountStatus", "active") != "suspended");
+    }
+
+    function isDriver() {
+      return signedIn()
+        && exists(staffPath())
+        && get(staffPath()).data.role == "driver"
+        && (!get(staffPath()).data.keys().hasAny(["status"])
+          || get(staffPath()).data.status == "active");
+    }
+
+    function isRestaurantStaff(restaurantId) {
+      return signedIn()
+        && exists(staffPath())
+        && get(staffPath()).data.role == "restaurant"
+        && (!get(staffPath()).data.keys().hasAny(["status"])
+          || get(staffPath()).data.status == "active")
+        && get(staffPath()).data.restaurantId == restaurantId;
+    }
+
+    function orderBelongsToCustomer(orderId) {
+      return isActiveCustomer()
+        && exists(/databases/$(database)/documents/orders/$(orderId))
+        && get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid;
+    }
+
+    function canReadOrder(order) {
+      return signedIn()
+        && ((order.userId == request.auth.uid && isActiveCustomer())
+          || isRestaurantStaff(order.restaurantId)
+          || (isDriver() && (order.status == "READY" || order.driverId == request.auth.uid)));
+    }
+
+    function restaurantStatusTransition() {
+      return isRestaurantStaff(resource.data.restaurantId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+        && ((resource.data.status == "PENDING"
+              && request.resource.data.status in ["ACCEPTED", "DECLINED"])
+          || (resource.data.status == "ACCEPTED"
+              && request.resource.data.status == "PREPARING")
+          || (resource.data.status == "PREPARING"
+              && request.resource.data.status == "READY"));
+    }
+
+    function driverStatusTransition() {
+      return isDriver()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "driverId"])
+        && ((resource.data.status == "READY"
+              && request.resource.data.status == "DRIVERACCEPTED"
+             && !resource.data.keys().hasAny(["driverId"])
+              && request.resource.data.driverId == request.auth.uid)
+          || (resource.data.driverId == request.auth.uid
+              && request.resource.data.driverId == request.auth.uid
+              && ((resource.data.status == "DRIVERACCEPTED"
+                    && request.resource.data.status == "DRIVERPICKEDUP")
+                || (resource.data.status == "DRIVERPICKEDUP"
+                    && request.resource.data.status == "COMPLETE"))));
+    }
+
+    match /staff/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /user/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && !request.resource.data.keys().hasAny([
+          "accountStatus",
+          "accountStatusChangedAt",
+          "accountStatusChangedBy"
+        ]);
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          "accountStatus",
+          "accountStatusChangedAt",
+          "accountStatusChangedBy"
+        ]);
+      allow delete: if false;
+    }
+
+    match /driverApplications/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /restaurants/{restaurantId} {
+      allow read: if signedIn();
+      allow update: if isRestaurantStaff(restaurantId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["name", "image", "address", "genre"]);
+      allow create, delete: if false;
+    }
+
+    match /dishes/{dishId} {
+      allow read: if signedIn();
+      allow create: if isRestaurantStaff(request.resource.data.restaurantId)
+        && request.resource.data.keys().hasOnly(
+          ["name", "image", "description", "price", "restaurantId"]
+        )
+        && request.resource.data.name is string
+        && request.resource.data.price is number
+        && request.resource.data.price > 0;
+      allow update: if isRestaurantStaff(resource.data.restaurantId)
+        && request.resource.data.restaurantId == resource.data.restaurantId
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["name", "image", "description", "price"])
+        && request.resource.data.name is string
+        && request.resource.data.price is number
+        && request.resource.data.price > 0;
+      allow delete: if isRestaurantStaff(resource.data.restaurantId);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin() || canReadOrder(resource.data);
+      allow create, delete: if false;
+      allow update: if restaurantStatusTransition() || driverStatusTransition();
+    }
+
+    match /orderDishes/{orderDishId} {
+      allow read: if isAdmin()
+        || orderBelongsToCustomer(resource.data.orderId)
+        || (exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
+          && isRestaurantStaff(
+            get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.restaurantId
+          ))
+        || (isDriver()
+          && exists(/databases/$(database)/documents/orders/$(resource.data.orderId))
+          && (get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.status == "READY"
+            || get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.driverId == request.auth.uid));
+      allow create, update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "wasal-functions",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "scripts": {
+    "lint": "node --check index.js && node --check admin-access.js && node --check service-area.js && node --check scripts/set-admin.js",
+    "test": "node --test tests/admin-access.test.js tests/service-area.test.js",
+    "set-admin": "node scripts/set-admin.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  }
+}

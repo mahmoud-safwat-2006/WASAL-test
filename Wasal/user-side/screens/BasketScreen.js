@@ -1,0 +1,239 @@
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  Image,
+  ScrollView,
+  Alert,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import Currency from "react-currency-formatter";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigation } from "@react-navigation/native";
+import { selectRestaurant } from "../features/restaurantSlice";
+import { useSelector, useDispatch } from "react-redux";
+import { XCircleIcon } from "react-native-heroicons/solid";
+import {
+  clearBasket,
+  removeAllFromBasket,
+  selectBasketItems,
+  selectBasketTotal,
+} from "../features/basketSlice";
+import { UserAuth } from "../contexts/AuthContext";
+import { db, functions } from "../firebase";
+import { httpsCallable } from "firebase/functions";
+import { collection, doc } from "firebase/firestore";
+import { loadDeliverySettings } from "../deliverySettings";
+
+const BasketScreen = () => {
+  const navigation = useNavigation();
+  const basketTotal = useSelector(selectBasketTotal);
+  const restaurant = useSelector(selectRestaurant);
+  const items = useSelector(selectBasketItems);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deliveryFeeAmount, setDeliveryFeeAmount] = useState(40);
+  const [deliverySettingsLoaded, setDeliverySettingsLoaded] = useState(false);
+  const dispatch = useDispatch();
+  const { user, dbUser } = UserAuth();
+  const orderRequestId = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    loadDeliverySettings()
+      .then((settings) => {
+        if (active) {
+          setDeliveryFeeAmount(settings.deliveryFee);
+          setDeliverySettingsLoaded(true);
+        }
+      })
+      .catch((error) => {
+        console.error("Failed to load delivery fee:", error);
+        if (active) {
+          Alert.alert(
+            "Delivery settings unavailable",
+            "The delivery fee could not be verified. Please try again later."
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const groupItemsInBucket = useMemo(
+    () =>
+      items.reduce((results, item) => {
+        (results[item.id] = results[item.id] || []).push(item);
+        return results;
+      }, {}),
+    [items]
+  );
+
+  const deliveryFee = items.length > 0 ? deliveryFeeAmount : 0;
+  const orderTotal = basketTotal + deliveryFee;
+
+  const createOrder = async () => {
+    if (isSubmitting) return;
+    if (!deliverySettingsLoaded) {
+      Alert.alert(
+        "Delivery settings unavailable",
+        "Wait until the current delivery fee has loaded, then try again."
+      );
+      return;
+    }
+    if (
+      items.length === 0 ||
+      !Number.isFinite(basketTotal) ||
+      basketTotal <= 0 ||
+      !user?.uid ||
+      !restaurant?.id ||
+      !dbUser?.firstName ||
+      dbUser.latitude == null ||
+      dbUser.longitude == null
+    ) {
+      Alert.alert("Unable to place order", "Check your basket and delivery details.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      if (!orderRequestId.current) {
+        orderRequestId.current = doc(collection(db, "orders")).id;
+      }
+      const createOrderOnServer = httpsCallable(functions, "createOrder");
+      const { data } = await createOrderOnServer({
+        orderId: orderRequestId.current,
+        restaurantId: restaurant.id,
+        items: Object.entries(groupItemsInBucket).map(([dishId, dishItems]) => ({
+          dishId,
+          quantity: dishItems.length,
+        })),
+      });
+      orderRequestId.current = null;
+      dispatch(clearBasket());
+      navigation.navigate("PreparingOrderScreen", { orderId: data.orderId });
+    } catch (error) {
+      console.error("Failed to place order:", error);
+      const message =
+        error.code === "functions/failed-precondition" ||
+        error.code === "functions/permission-denied"
+          ? error.message
+          : error.code === "functions/unauthenticated"
+            ? "Your session expired. Sign in again and retry."
+            : "Please check your connection and try again.";
+      Alert.alert("Order failed", message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <SafeAreaView className="flex-1 bg-white">
+      <View className="flex-1 bg-gray-50">
+        <View className="p-3 border-b border-[#4ade80] bg-white shadow-xs">
+          <View>
+            <Text className="text-lg font-bold text-center">Basket</Text>
+            <Text className="text-center text-gray-400">
+              {restaurant.name}
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            onPress={navigation.goBack}
+            className="rounded-full bg-gray-100 absolute top-3 right-5"
+          >
+            <XCircleIcon color="#4ade80" height={50} width={50} />
+          </TouchableOpacity>
+        </View>
+
+        <View className="flex-row items-center space-x-4 px-4 py-3 bg-white my-5 border border-gray-100">
+          <Image
+            source={{
+              uri: "https://www.pngitem.com/pimgs/m/533-5338534_motor-21-philosophychicchic-home-delivery-service-bike-hd.png",
+            }}
+            className="h-7 w-7 bg-gray-300 p-4 rounded-full"
+          />
+          <Text className="flex-1">
+            Deliver in {restaurant.minDeliveryTime}-{restaurant.maxDeliveryTime}{" "}
+            min
+          </Text>
+        </View>
+
+        <ScrollView className="divide-y divide-gray-200">
+          {Object.entries(groupItemsInBucket).map(([key, items]) => (
+            <View
+              key={key}
+              className="flex-row items-center space-x-3 bg-white py-2 px-5 border-top border-gray-100"
+            >
+              <Text className="text-[#22c55e]">{items.length} x</Text>
+              <Image
+                source={{ uri: restaurant.image }}
+                className="h-12 w-12 rounded-full"
+              />
+              <Text className="flex-1">{items[0]?.name}</Text>
+              <Text className="text-gray-600">
+                <Currency
+                  quantity={Number(items[0]?.price) || 0}
+                  currency="INR"
+                />
+              </Text>
+              <TouchableOpacity>
+                <Text
+                  className="text-[#22c55e] text-xs"
+                  onPress={() => dispatch(removeAllFromBasket({ id: key }))}
+                >
+                  Remove
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </ScrollView>
+
+        <View className="flex-row items-center top-4 space-x-4 px-4 py-3 bg-white my-5 border border-gray-100">
+          <Image
+            source={{
+              uri: "https://img.icons8.com/?size=512&id=76948&format=png",
+            }}
+            className="h-7 w-7 bg-gray-300 p-4 rounded-full"
+          />
+          <Text className="flex-1">Cash on Delivery</Text>
+          <View>
+            <Text className="text-gray-300">Change</Text>
+          </View>
+        </View>
+
+        <View className="p-5 bg-white mt-5 space-y-4 border-top border-gray-100">
+          <View className="flex-row justify-between">
+            <Text className="text-gray-400">SubTotal</Text>
+            <Text className="text-gray-400">
+              <Currency quantity={basketTotal} currency="INR" />
+            </Text>
+          </View>
+          <View className="flex-row justify-between">
+            <Text className="text-gray-400">Delivery Fee</Text>
+            <Text className="text-gray-400">
+              <Currency quantity={deliveryFee} currency="INR" />
+            </Text>
+          </View>
+          <View className="flex-row justify-between">
+            <Text>Order Total</Text>
+            <Text className="font-extrabold">
+              <Currency quantity={orderTotal} currency="INR" />
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={createOrder}
+            disabled={isSubmitting || items.length === 0}
+            className="rounded-2xl p-3 hover:bg-green-200 active:bg-green-400 duration-150 bg-green-300 border-l-4 border-b-4 border-green-600"
+          >
+            <Text className="text-center text-gray-700 font-extrabold text-xl">
+              {isSubmitting ? "Placing Order..." : "Place Order"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+};
+
+export default BasketScreen;

@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "880366741333",
+    "project_id": "wasal-w",
+    "storage_bucket": "wasal-w.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:880366741333:android:18da1a21fa06a801a8b1dc",
+        "android_client_info": {
+          "package_name": "com.wasal.customer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC8ZeuRvLhxzfV0KAagv1FRf3_MSECHi-Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:880366741333:android:df4409e38ef08adea8b1dc",
+        "android_client_info": {
+          "package_name": "com.wasal.driver"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC8ZeuRvLhxzfV0KAagv1FRf3_MSECHi-Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

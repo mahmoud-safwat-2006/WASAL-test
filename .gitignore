@@ -1,0 +1,17 @@
+**/node_modules/
+**/.next/
+**/out/
+**/build/
+**/dist/
+**/.expo/
+**/.firebase/
+**/*.log
+firestore-debug.log
+.DS_Store
+Thumbs.db
+
+.env
+.env.*
+!.env.example
+*service-account*.json
+*firebase-adminsdk*.json

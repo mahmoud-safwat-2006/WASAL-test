@@ -1,0 +1,87 @@
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+
+const statusCopy = {
+  pending: {
+    title: "Application under review",
+    message:
+      "The Wasal team is reviewing your details. You can use the driver app after your application is approved.",
+  },
+  suspended: {
+    title: "Driver account paused",
+    message:
+      "Your driver access is currently paused. Contact Wasal support for more information.",
+  },
+};
+
+const DriverStatusScreen = ({ status, onSignOut }) => {
+  const copy = statusCopy[status] || statusCopy.pending;
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.card}>
+        <Image
+          accessibilityLabel="Wasal Driver logo"
+          source={require("../../assets/icon.png")}
+          style={styles.logo}
+        />
+        <Text style={styles.title}>{copy.title}</Text>
+        <Text style={styles.message}>{copy.message}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onSignOut}
+          style={styles.button}
+        >
+          <Text style={styles.buttonText}>Sign out</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    justifyContent: "center",
+    padding: 24,
+    backgroundColor: "#f4f8f7",
+  },
+  card: {
+    padding: 24,
+    borderRadius: 24,
+    backgroundColor: "white",
+    elevation: 3,
+  },
+  logo: {
+    width: 72,
+    height: 72,
+    alignSelf: "center",
+    borderRadius: 18,
+  },
+  title: {
+    marginTop: 16,
+    color: "#0b847c",
+    fontSize: 24,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  message: {
+    marginTop: 10,
+    color: "#64748b",
+    lineHeight: 22,
+    textAlign: "center",
+  },
+  button: {
+    minHeight: 48,
+    justifyContent: "center",
+    marginTop: 24,
+    borderRadius: 12,
+    backgroundColor: "#0b847c",
+  },
+  buttonText: {
+    color: "white",
+    fontWeight: "700",
+    textAlign: "center",
+  },
+});
+
+export default DriverStatusScreen;

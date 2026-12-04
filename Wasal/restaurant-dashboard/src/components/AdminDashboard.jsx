@@ -1,0 +1,780 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  orderBy,
+  where,
+} from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../firebase/firebase";
+
+const sections = [
+  { id: "drivers", label: "Drivers" },
+  { id: "restaurants", label: "Restaurants" },
+  { id: "orders", label: "Orders" },
+  { id: "customers", label: "Customers" },
+  { id: "operations", label: "Operations" },
+  { id: "audit", label: "Audit log" },
+];
+
+const defaultArea = [
+  { latitude: 27.45806, longitude: 94.86509 },
+  { latitude: 27.43221, longitude: 94.87659 },
+  { latitude: 27.42663, longitude: 94.88422 },
+  { latitude: 27.42913, longitude: 94.89302 },
+  { latitude: 27.43654, longitude: 94.91953 },
+  { latitude: 27.46781, longitude: 94.95493 },
+  { latitude: 27.50657, longitude: 94.95214 },
+  { latitude: 27.50187, longitude: 94.93244 },
+  { latitude: 27.49088, longitude: 94.91515 },
+  { latitude: 27.46932, longitude: 94.87897 },
+];
+
+const emptyRestaurant = {
+  id: "",
+  name: "",
+  address: "",
+  genre: "",
+  image: "",
+  lat: "",
+  lng: "",
+  isActive: true,
+};
+
+const callAdminFunction = async (name, data) =>
+  httpsCallable(functions, name)(data);
+
+const dateLabel = (timestamp) => {
+  if (!timestamp?.toDate) return "—";
+  return timestamp.toDate().toLocaleString();
+};
+
+const AdminDashboard = ({ adminUser, onSignOut }) => {
+  const [activeSection, setActiveSection] = useState("drivers");
+  const [records, setRecords] = useState([]);
+  const [pendingApplications, setPendingApplications] = useState([]);
+  const [restaurantManagers, setRestaurantManagers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [restaurantForm, setRestaurantForm] = useState(emptyRestaurant);
+  const [managerEmail, setManagerEmail] = useState("");
+  const [managerRestaurantId, setManagerRestaurantId] = useState("");
+  const [settings, setSettings] = useState({
+    deliveryFee: 40,
+    serviceableArea: defaultArea,
+  });
+  const [settingsConfigured, setSettingsConfigured] = useState(false);
+  const [areaText, setAreaText] = useState(JSON.stringify(defaultArea, null, 2));
+
+  const loadSection = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    setMessage("");
+    try {
+      if (activeSection === "drivers") {
+        const [applicationsSnapshot, driversSnapshot] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, "driverApplications"),
+              where("status", "==", "pending")
+            )
+          ),
+          getDocs(
+            query(collection(db, "staff"), where("role", "==", "driver"))
+          ),
+        ]);
+        setPendingApplications(
+          applicationsSnapshot.docs.map((snapshot) => ({
+            ...snapshot.data(),
+            id: snapshot.id,
+          }))
+        );
+        setRecords(
+          driversSnapshot.docs.map((snapshot) => ({
+            ...snapshot.data(),
+            id: snapshot.id,
+          }))
+        );
+      } else if (activeSection === "restaurants") {
+        const [snapshot, managersSnapshot] = await Promise.all([
+          getDocs(collection(db, "restaurants")),
+          getDocs(query(collection(db, "staff"), where("role", "==", "restaurant"))),
+        ]);
+        setRecords(
+          snapshot.docs.map((restaurant) => ({
+            ...restaurant.data(),
+            id: restaurant.id,
+          }))
+        );
+        setRestaurantManagers(
+          managersSnapshot.docs.map((manager) => ({
+            ...manager.data(),
+            id: manager.id,
+          }))
+        );
+      } else if (activeSection === "orders") {
+        const snapshot = await getDocs(
+          query(
+            collection(db, "orders"),
+            orderBy("createdAt", "desc"),
+            limit(100)
+          )
+        );
+        setRecords(
+          snapshot.docs.map((order) => ({ ...order.data(), id: order.id }))
+        );
+      } else if (activeSection === "customers") {
+        const snapshot = await getDocs(
+          query(collection(db, "user"), limit(100))
+        );
+        setRecords(
+          snapshot.docs.map((user) => ({ ...user.data(), id: user.id }))
+        );
+      } else if (activeSection === "operations") {
+        const snapshot = await getDoc(
+          doc(db, "platformSettings", "delivery")
+        );
+        setSettingsConfigured(snapshot.exists());
+        const nextSettings = snapshot.exists()
+          ? {
+              deliveryFee: snapshot.data().deliveryFee ?? 40,
+              serviceableArea: Array.isArray(snapshot.data().serviceableArea)
+                ? snapshot.data().serviceableArea
+                : defaultArea,
+            }
+          : { deliveryFee: 40, serviceableArea: defaultArea };
+        setSettings(nextSettings);
+        setAreaText(JSON.stringify(nextSettings.serviceableArea, null, 2));
+        setRecords([]);
+      } else if (activeSection === "audit") {
+        const snapshot = await getDocs(
+          query(
+            collection(db, "adminAuditLogs"),
+            orderBy("createdAt", "desc"),
+            limit(100)
+          )
+        );
+        setRecords(snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id })));
+      }
+      return true;
+    } catch (loadError) {
+      console.error(`Failed to load admin ${activeSection}:`, loadError);
+      setError(
+        loadError.code === "permission-denied"
+          ? "Access was denied. Sign in with an administrator account."
+          : "Could not load this section. Check the connection and try again."
+      );
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    loadSection();
+  }, [loadSection]);
+
+  const runAction = async (id, action, successMessage) => {
+    setBusyId(id);
+    setError("");
+    setMessage("");
+    try {
+      await action();
+      const refreshed = await loadSection();
+      if (!refreshed) return false;
+      setMessage(successMessage);
+      return true;
+    } catch (actionError) {
+      console.error("Company admin action failed:", actionError);
+      setError(actionError.message || "The action could not be completed.");
+      return false;
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const reviewApplication = (application, decision) => {
+    const reason =
+      decision === "rejected"
+        ? window.prompt("Enter a reason the applicant can act on:")
+        : "";
+    if (decision === "rejected" && !reason?.trim()) return;
+
+    return runAction(
+      application.id,
+      () =>
+        callAdminFunction("reviewDriverApplication", {
+          uid: application.id,
+          decision,
+          reason: reason?.trim() || "",
+        }),
+      `Application ${decision}.`
+    );
+  };
+
+  const changeDriverStatus = (driver) => {
+    const status = driver.status === "suspended" ? "active" : "suspended";
+    return runAction(
+      driver.id,
+      () => callAdminFunction("setDriverStatus", { uid: driver.id, status }),
+      `Driver ${status === "active" ? "reactivated" : "suspended"}.`
+    );
+  };
+
+  const changeRestaurantManagerStatus = (manager) => {
+    const status = manager.status === "suspended" ? "active" : "suspended";
+    return runAction(
+      manager.id,
+      () =>
+        callAdminFunction("setRestaurantManagerStatus", {
+          uid: manager.id,
+          status,
+        }),
+      `Restaurant manager ${status === "active" ? "reactivated" : "suspended"}.`
+    );
+  };
+
+  const changeCustomerStatus = (customer) => {
+    const enabled = customer.accountStatus === "suspended";
+    return runAction(
+      customer.id,
+      () => callAdminFunction("setCustomerStatus", { uid: customer.id, enabled }),
+      `Customer ${enabled ? "reactivated" : "suspended"}.`
+    );
+  };
+
+  const saveRestaurant = (event) => {
+    event.preventDefault();
+    const data = {
+      ...restaurantForm,
+      lat: Number(restaurantForm.lat),
+      lng: Number(restaurantForm.lng),
+    };
+    return runAction(
+      restaurantForm.id || "new-restaurant",
+      async () => {
+        await callAdminFunction("upsertRestaurant", data);
+        setRestaurantForm(emptyRestaurant);
+      },
+      "Restaurant saved."
+    );
+  };
+
+  const assignManager = (event) => {
+    event.preventDefault();
+    if (!managerRestaurantId || !managerEmail.trim()) {
+      setError("Select a restaurant and enter a manager email.");
+      return;
+    }
+    return runAction(
+      managerRestaurantId,
+      () =>
+        callAdminFunction("assignRestaurantManager", {
+          restaurantId: managerRestaurantId,
+          email: managerEmail.trim(),
+        }),
+      "Restaurant manager assigned."
+    ).then((succeeded) => {
+      if (succeeded) {
+        setManagerEmail("");
+        setManagerRestaurantId("");
+      }
+    });
+  };
+
+  const cancelOrder = (order) => {
+    const reason = window.prompt("Enter the cancellation reason:");
+    if (!reason?.trim()) return;
+    return runAction(
+      order.id,
+      () =>
+        callAdminFunction("cancelOrder", {
+          orderId: order.id,
+          reason: reason.trim(),
+        }),
+      "Order cancelled."
+    );
+  };
+
+  const saveOperations = (event) => {
+    event.preventDefault();
+    let serviceableArea;
+    try {
+      serviceableArea = JSON.parse(areaText);
+    } catch {
+      setError("Service area must be valid JSON coordinates.");
+      return;
+    }
+    return runAction(
+      "delivery-settings",
+      () =>
+        callAdminFunction("updatePlatformSettings", {
+          deliveryFee: Number(settings.deliveryFee),
+          serviceableArea,
+        }),
+      "Delivery settings saved."
+    );
+  };
+
+  const renderDrivers = () => (
+    <>
+      <Section title="Applications awaiting review">
+        {pendingApplications.length ? (
+          pendingApplications.map((application) => (
+            <article className="rounded-xl border bg-white p-4" key={application.id}>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <p><strong>Name:</strong> {application.fullName}</p>
+                <p><strong>Email:</strong> {application.email}</p>
+                <p><strong>Phone:</strong> {application.phoneNumber}</p>
+                <p><strong>Service area:</strong> {application.serviceArea}</p>
+                <p><strong>Vehicle:</strong> {application.vehicleType}</p>
+                <p><strong>Plate:</strong> {application.licensePlate}</p>
+              </div>
+              <p className="mt-2 text-sm text-gray-500">
+                Submitted {dateLabel(application.submittedAt)}
+              </p>
+              <div className="mt-4 flex gap-2">
+                <ActionButton
+                  disabled={busyId === application.id}
+                  onClick={() => reviewApplication(application, "approved")}
+                >
+                  Approve
+                </ActionButton>
+                <ActionButton
+                  disabled={busyId === application.id}
+                  onClick={() => reviewApplication(application, "rejected")}
+                  tone="danger"
+                >
+                  Reject
+                </ActionButton>
+              </div>
+            </article>
+          ))
+        ) : (
+          <EmptyState>No pending applications.</EmptyState>
+        )}
+      </Section>
+      <Section title="Driver access">
+        {records.map((driver) => (
+          <article
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+            key={driver.id}
+          >
+            <div>
+              <p className="font-semibold">{driver.fullName || driver.email}</p>
+              <p className="text-sm text-gray-500">
+                {driver.email} · {driver.serviceArea || "No area set"}
+              </p>
+              <p className="text-sm text-gray-500">
+                Status: {driver.status || "active"}
+              </p>
+            </div>
+            <ActionButton
+              disabled={busyId === driver.id}
+              onClick={() => changeDriverStatus(driver)}
+              tone={driver.status === "suspended" ? "primary" : "danger"}
+            >
+              {driver.status === "suspended" ? "Reactivate" : "Suspend"}
+            </ActionButton>
+          </article>
+        ))}
+      </Section>
+    </>
+  );
+
+  const renderRestaurants = () => (
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
+      <Section title="Restaurant directory">
+        {records.map((restaurant) => (
+          <article
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+            key={restaurant.id}
+          >
+            <div>
+              <p className="font-semibold">{restaurant.name}</p>
+              <p className="text-sm text-gray-500">
+                {restaurant.address} · {restaurant.genre}
+              </p>
+              <p className="text-sm text-gray-500">
+                {restaurant.isActive === false ? "Inactive" : "Active"}
+              </p>
+            </div>
+            <ActionButton
+              onClick={() => {
+                setRestaurantForm({
+                  ...emptyRestaurant,
+                  ...restaurant,
+                  lat: String(restaurant.lat ?? ""),
+                  lng: String(restaurant.lng ?? ""),
+                });
+              }}
+            >
+              Edit
+            </ActionButton>
+          </article>
+        ))}
+        {!records.length ? <EmptyState>No restaurants found.</EmptyState> : null}
+      </Section>
+      <div className="space-y-6">
+        <Section title="Restaurant manager access">
+          {restaurantManagers.map((manager) => (
+            <article
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+              key={manager.id}
+            >
+              <div>
+                <p className="font-semibold">{manager.email || manager.id}</p>
+                <p className="text-sm text-gray-500">
+                  Restaurant: {manager.restaurantId} · Status: {manager.status || "active"}
+                </p>
+              </div>
+              <ActionButton
+                disabled={busyId === manager.id}
+                onClick={() => changeRestaurantManagerStatus(manager)}
+                tone={manager.status === "suspended" ? "primary" : "danger"}
+              >
+                {manager.status === "suspended" ? "Reactivate" : "Suspend"}
+              </ActionButton>
+            </article>
+          ))}
+          {!restaurantManagers.length ? (
+            <EmptyState>No restaurant managers found.</EmptyState>
+          ) : null}
+        </Section>
+        <Section title={restaurantForm.id ? "Edit restaurant" : "Add restaurant"}>
+          <form className="space-y-3" onSubmit={saveRestaurant}>
+            {[
+              ["name", "Restaurant name"],
+              ["address", "Address"],
+              ["genre", "Category"],
+              ["image", "Image URL (optional)"],
+              ["lat", "Latitude"],
+              ["lng", "Longitude"],
+            ].map(([name, label]) => (
+              <label className="block text-sm font-medium" key={name}>
+                {label}
+                <input
+                  className="mt-1 w-full rounded-lg border p-2"
+                  onChange={(event) =>
+                    setRestaurantForm((current) => ({
+                      ...current,
+                      [name]: event.target.value,
+                    }))
+                  }
+                  required={name !== "image"}
+                  type="text"
+                  value={restaurantForm[name]}
+                />
+              </label>
+            ))}
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                checked={restaurantForm.isActive}
+                onChange={(event) =>
+                  setRestaurantForm((current) => ({
+                    ...current,
+                    isActive: event.target.checked,
+                  }))
+                }
+                type="checkbox"
+              />
+              Restaurant is active
+            </label>
+            <ActionButton disabled={busyId === (restaurantForm.id || "new-restaurant")}>
+              Save restaurant
+            </ActionButton>
+            {restaurantForm.id ? (
+              <button
+                className="ml-3 text-sm text-gray-600 underline"
+                onClick={() => setRestaurantForm(emptyRestaurant)}
+                type="button"
+              >
+                Clear
+              </button>
+            ) : null}
+          </form>
+        </Section>
+        <Section title="Assign a restaurant manager">
+          <form className="space-y-3" onSubmit={assignManager}>
+            <select
+              className="w-full rounded-lg border p-2"
+              onChange={(event) =>
+                setManagerRestaurantId(event.target.value)
+              }
+              value={managerRestaurantId}
+            >
+              <option value="">Select a restaurant</option>
+              {records.map((restaurant) => (
+                <option key={restaurant.id} value={restaurant.id}>
+                  {restaurant.name}
+                </option>
+              ))}
+            </select>
+            <input
+              autoComplete="email"
+              className="w-full rounded-lg border p-2"
+              onChange={(event) => setManagerEmail(event.target.value)}
+              placeholder="Existing Firebase account email"
+              required
+              type="email"
+              value={managerEmail}
+            />
+            <ActionButton>Assign manager</ActionButton>
+          </form>
+        </Section>
+      </div>
+    </div>
+  );
+
+  const renderOrders = () => (
+    <Section title="Latest orders (up to 100)">
+      {records.map((order) => (
+        <article
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+          key={order.id}
+        >
+          <div>
+            <p className="font-semibold">
+              {order.restaurantName || "Restaurant"} · {order.status}
+            </p>
+            <p className="text-sm text-gray-500">
+              Order {order.id} · Customer {order.userFirstName || order.userId}
+            </p>
+            <p className="text-sm text-gray-500">
+              Total {order.total} · {dateLabel(order.createdAt)}
+            </p>
+            {order.status === "CANCELLED" ? (
+              <p className="text-sm text-red-700">
+                Cancellation: {order.cancellationReason}
+              </p>
+            ) : null}
+          </div>
+          {!["COMPLETE", "CANCELLED"].includes(order.status) ? (
+            <ActionButton
+              disabled={busyId === order.id}
+              onClick={() => cancelOrder(order)}
+              tone="danger"
+            >
+              Cancel order
+            </ActionButton>
+          ) : null}
+        </article>
+      ))}
+      {!records.length ? <EmptyState>No orders found.</EmptyState> : null}
+    </Section>
+  );
+
+  const renderCustomers = () => (
+    <Section title="Customer accounts (first 100)">
+      {records.map((customer) => {
+        const isSuspended = customer.accountStatus === "suspended";
+        const name = [customer.firstName, customer.lastName]
+          .filter(Boolean)
+          .join(" ");
+        return (
+          <article
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"
+            key={customer.id}
+          >
+            <div>
+              <p className="font-semibold">{name || customer.id}</p>
+              <p className="text-sm text-gray-500">
+                {customer.phoneNumber || "No phone"} · {customer.address || "No address"}
+              </p>
+              <p className="text-sm text-gray-500">
+                {isSuspended ? "Suspended" : "Active"}
+              </p>
+            </div>
+            <ActionButton
+              disabled={busyId === customer.id}
+              onClick={() => changeCustomerStatus(customer)}
+              tone={isSuspended ? "primary" : "danger"}
+            >
+              {isSuspended ? "Reactivate" : "Suspend"}
+            </ActionButton>
+          </article>
+        );
+      })}
+      {!records.length ? <EmptyState>No customers found.</EmptyState> : null}
+    </Section>
+  );
+
+  const renderOperations = () => (
+    <Section title="Delivery settings">
+      {!settingsConfigured ? (
+        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          No saved delivery settings yet. The app is using its existing INR 40 fee and default service area until you save this form.
+        </p>
+      ) : null}
+      <form className="max-w-3xl space-y-4" onSubmit={saveOperations}>
+        <label className="block text-sm font-medium">
+          Delivery fee (INR)
+          <input
+            className="mt-1 w-full rounded-lg border p-3"
+            min="0"
+            onChange={(event) =>
+              setSettings((current) => ({
+                ...current,
+                deliveryFee: event.target.value,
+              }))
+            }
+            required
+            step="0.01"
+            type="number"
+            value={settings.deliveryFee}
+          />
+        </label>
+        <label className="block text-sm font-medium">
+          Service area polygon (JSON array of latitude/longitude points)
+          <textarea
+            className="mt-1 min-h-64 w-full rounded-lg border p-3 font-mono text-xs"
+            onChange={(event) => setAreaText(event.target.value)}
+            required
+            value={areaText}
+          />
+        </label>
+        <p className="text-sm text-gray-500">
+          Points must form a polygon. New orders outside this service area are rejected by the server.
+        </p>
+        <ActionButton disabled={busyId === "delivery-settings"}>
+          Save delivery settings
+        </ActionButton>
+      </form>
+    </Section>
+  );
+
+  const renderAudit = () => (
+    <Section title="Latest privileged actions (up to 100)">
+      {records.map((entry) => (
+        <article className="rounded-xl border bg-white p-4" key={entry.id}>
+          <p className="font-semibold">{entry.action}</p>
+          <p className="mt-1 text-sm text-gray-600">
+            {entry.actorEmail || entry.actorUid} · {entry.resourceId} · {dateLabel(entry.createdAt)}
+          </p>
+          {Object.keys(entry.details || {}).length ? (
+            <pre className="mt-2 overflow-auto rounded bg-slate-50 p-2 text-xs">
+              {JSON.stringify(entry.details, null, 2)}
+            </pre>
+          ) : null}
+        </article>
+      ))}
+      {!records.length ? <EmptyState>No audit records found.</EmptyState> : null}
+    </Section>
+  );
+
+  const renderSection = () => {
+    if (activeSection === "drivers") return renderDrivers();
+    if (activeSection === "restaurants") return renderRestaurants();
+    if (activeSection === "orders") return renderOrders();
+    if (activeSection === "customers") return renderCustomers();
+    if (activeSection === "operations") return renderOperations();
+    return renderAudit();
+  };
+
+  return (
+    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-emerald-800">
+            Wasal company administration
+          </h1>
+          <p className="mt-1 text-sm font-semibold text-slate-700">
+            {adminUser?.displayName || "Company administrator"}
+          </p>
+          <p className="text-sm text-slate-600">{adminUser?.email}</p>
+        </div>
+        <button
+          className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700"
+          onClick={onSignOut}
+          type="button"
+        >
+          Sign out
+        </button>
+      </header>
+
+      <nav className="mb-6 flex flex-wrap gap-2" aria-label="Administration sections">
+        {sections.map((section) => (
+          <button
+            aria-current={activeSection === section.id ? "page" : undefined}
+            className={`rounded-lg px-4 py-2 font-semibold ${
+              activeSection === section.id
+                ? "bg-emerald-700 text-white"
+                : "bg-white text-slate-700 shadow-sm"
+            }`}
+            key={section.id}
+            onClick={() => setActiveSection(section.id)}
+            type="button"
+          >
+            {section.label}
+          </button>
+        ))}
+        <button
+          className="rounded-lg border bg-white px-4 py-2 font-semibold text-slate-700"
+          disabled={loading}
+          onClick={loadSection}
+          type="button"
+        >
+          Refresh
+        </button>
+      </nav>
+
+      {error ? (
+        <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-red-700">
+          {error}
+        </p>
+      ) : null}
+      {message ? (
+        <p role="status" className="mb-4 rounded-lg bg-emerald-50 p-3 text-emerald-800">
+          {message}
+        </p>
+      ) : null}
+      {loading ? (
+        <p className="py-12 text-center text-slate-600">Loading...</p>
+      ) : (
+        renderSection()
+      )}
+    </main>
+  );
+};
+
+function Section({ title, children }) {
+  return (
+    <section className="space-y-3">
+      <h2 className="text-xl font-bold text-slate-800">{title}</h2>
+      <div className="space-y-3">{children}</div>
+    </section>
+  );
+}
+
+function EmptyState({ children }) {
+  return (
+    <p className="rounded-xl border border-dashed bg-white p-6 text-center text-slate-500">
+      {children}
+    </p>
+  );
+}
+
+function ActionButton({ children, disabled, onClick, tone = "primary" }) {
+  const colors =
+    tone === "danger"
+      ? "bg-red-700 hover:bg-red-800"
+      : "bg-emerald-700 hover:bg-emerald-800";
+  return (
+    <button
+      className={`rounded-lg px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 ${colors}`}
+      disabled={disabled}
+      onClick={onClick}
+      type={onClick ? "button" : "submit"}
+    >
+      {children}
+    </button>
+  );
+}
+
+export default AdminDashboard;
